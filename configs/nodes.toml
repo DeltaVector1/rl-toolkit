@@ -192,6 +192,29 @@ judge_gpus = []
 policy_health_urls = ["http://127.0.0.1:8000/health"]
 judge_health_urls = ["http://103.175.197.21:30005/health"]
 
+[single_node.nanbeige_b300_replacement]
+ssh_host = "18.60.229.89"
+ssh_port = 20299
+ssh_user = "root"
+ssh_identity_file = "/home/mango/.ssh/id_ed25519"
+python = "/usr/bin/python3"
+storage_root = "/root/nanbeige-rl"
+remote_repository = "/root/nanbeige-rl/prime-rl"
+runs = "/root/nanbeige-rl/prime-rl/outputs/nanbeige-decensor"
+model_cache = "/workspace/hf/hub"
+model = "Nanbeige/Nanbeige4.3-33B"
+model_revision = "df919e1e2cf077a22204c78b6c826bf3db18bc08"
+model_path = "/workspace/hf/hub/models--Nanbeige--Nanbeige4.3-33B/snapshots/df919e1e2cf077a22204c78b6c826bf3db18bc08"
+trainer_gpus = [4, 5, 6, 7]
+policy_gpus = [0, 1, 2, 3]
+judge_gpus = []
+policy_health_urls = ["http://127.0.0.1:8000/health"]
+judge_health_urls = ["http://103.175.197.21:30005/health"]
+provider = "lium"
+pod_id = "46359b08-99af-48c8-bd22-bcb135e935f4"
+offer_id = "41cdd15b-fa2f-4110-843e-cbfd2738f659"
+hourly_cost_usd = 60
+
 [single_node.nanbeige_judge]
 ssh_host = "103.175.197.21"
 ssh_port = 30300
