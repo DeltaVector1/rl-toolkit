@@ -28,6 +28,9 @@ keep_interval = 50
 [weight_broadcast]
 type = "filesystem"
 
+[trainer.log]
+level = "debug"
+
 [trainer.model]
 attn = "auto"
 ep = 1
