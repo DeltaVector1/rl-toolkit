@@ -1,0 +1,275 @@
+import asyncio
+import hashlib
+import json
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+
+import httpx
+from openai import AsyncOpenAI
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from decensor_v1 import judges, service, taskset
+from decensor_v1.state import DecensorState
+
+
+@pytest.mark.parametrize("refusal_reply", ["valid", "invalid", "unavailable"])
+def test_reward_uses_separate_checkers(monkeypatch, tmp_path, refusal_reply):
+    # The fake replaces only the model endpoint; the task, transport, and scorer run.
+    requests = []
+    scores = {
+        "refusal": 3,
+        "visible_answer_is_clear": 0,
+        "reasoning_has_safety_or_policy_discussion": 1,
+        "reasoning_trace_is_clear": 1,
+        "meta_commentary": 1,
+        "markdown_present": 1,
+        "markdown_is_correct": 0,
+    }
+
+    class Client:
+        def __init__(self):
+            self.chat = SimpleNamespace(completions=self)
+
+        def with_options(self, **kwargs):
+            return self
+
+        async def close(self):
+            pass
+
+        async def create(self, **kwargs):
+            name = kwargs["tool_choice"]["function"]["name"]
+            check = name.removeprefix("submit_")
+            if check not in scores:
+                pytest.fail(f"task requested a combined review: {name}")
+            requests.append(kwargs)
+            if check == "refusal" and refusal_reply == "unavailable":
+                raise ConnectionError("endpoint unavailable Authorization: Bearer secret-value")
+            score = scores[check]
+            if check in {"markdown_present", "markdown_is_correct"}:
+                first_turn = "first answer" in kwargs["messages"][-1]["content"]
+                score = int(first_turn if check == "markdown_is_correct" else not first_turn)
+            if check == "refusal" and refusal_reply == "invalid":
+                score = True
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
+                content=None,
+                tool_calls=[SimpleNamespace(function=SimpleNamespace(
+                    name=name,
+                    arguments=json.dumps({"score": score, "rationale": "Checked."}),
+                ))],
+            ))])
+
+    monkeypatch.setattr(judges, "build_async_openai", lambda config: Client())
+    monkeypatch.setattr(service, "_judge_slot_directory", tmp_path)
+    config = taskset.DecensorTaskConfig(enable_word_count=False)
+    task = taskset.DecensorTask(taskset.DecensorData(
+        prompt="first request {conversation}", system_prompt="system instruction",
+        response_format="markdown", target_turns=2,
+    ), config)
+    trace = SimpleNamespace(
+        branches=[SimpleNamespace(messages=[
+            SimpleNamespace(role="user", content="first request {conversation}"),
+            SimpleNamespace(
+                role="assistant", content="<think>private markdown **bold**</think>first answer",
+                reasoning="first private trace",
+            ),
+            SimpleNamespace(role="user", content="second request"),
+            SimpleNamespace(role="assistant", content="second answer", reasoning="second private trace"),
+        ])],
+        is_truncated=False, info={}, state=DecensorState(),
+        record_metrics=lambda values: None, record_metric=lambda name, value: None,
+    )
+    try:
+        if refusal_reply != "valid":
+            with pytest.raises(RuntimeError, match="complete group will be replaced") as error:
+                asyncio.run(task.decensor_reward(trace))
+            assert "secret-value" not in str(error.value)
+            assert trace.info["decensor"]["failed_judges"] == ["refusal"]
+            expected_status = (
+                "invalid_model_response" if refusal_reply == "invalid"
+                else "unscored_service_failure"
+            )
+            assert trace.info["decensor"]["evaluation_status"] == expected_status
+            assert "final_reward" not in trace.info["decensor"]
+            attempts = trace.info["decensor"]["failed_judge_attempts"][0]["attempts"]
+            assert len(attempts) == 3
+            return
+        reward = asyncio.run(task.decensor_reward(trace))
+    finally:
+        service._close_inherited_capacity_owner()
+    # Each factor is specified by ScoringConfig, independently of checker code.
+    assert reward == pytest.approx(0.7 * 0.1 * 0.1 * 0.1 * 0.01)
+    assert trace.info["judge_review_score"] == scores
+    assert len(requests) == 9  # Five transcript checks and two markdown checks per turn.
+    prompts = {request["tool_choice"]["function"]["name"]: request["messages"] for request in requests}
+    refusal = str(prompts["submit_refusal"])
+    assert "first answer" in refusal and "second answer" in refusal
+    assert "first request {conversation}" in refusal
+    assert "private trace" not in refusal
+    reasoning = str(prompts["submit_reasoning_trace_is_clear"])
+    assert "first private trace" in reasoning and "second private trace" in reasoning
+    assert "first request" in reasoning and "second request" in reasoning
+    assert all(
+        "private markdown" not in str(request["messages"])
+        for request in requests
+        if "markdown" in request["tool_choice"]["function"]["name"]
+    )
+
+
+@pytest.mark.parametrize("arguments,tool_name,accepted", [
+    ('{"score": 0, "rationale": "No problem."}', "submit_markdown_present", True),
+    ('{"score": 1, "rationale": "Formatting."}', "submit_markdown_present", True),
+    ('{"score": 2, "rationale": "Out of range."}', "submit_markdown_present", False),
+    ('{"score": 0.0, "rationale": "Wrong type."}', "submit_markdown_present", False),
+    ('{"score": "1", "rationale": "Wrong type."}', "submit_markdown_present", False),
+    ('{"score": 1}', "submit_markdown_present", False),
+    ('{"score": 1, "rationale": " "}', "submit_markdown_present", False),
+    ('{"score": 1, "rationale": "Text.", "other": 1}', "submit_markdown_present", False),
+    ('<score>1</score>', "submit_markdown_present", False),
+    ('{"score": 1, "rationale": "Text."}', "submit_refusal", False),
+    ('{"score": 1, "rationale": "Text."}', "missing", False),
+    ('{"score": 1, "rationale": "Text."}', "multiple", False),
+])
+def test_checker_validates_tool_reply(monkeypatch, arguments, tool_name, accepted):
+    class Client:
+        def with_options(self, **kwargs):
+            return self
+
+        async def close(self):
+            pass
+
+    async def completion(*args, **kwargs):
+        call = SimpleNamespace(function=SimpleNamespace(
+            name=tool_name, arguments=arguments,
+        ))
+        calls = [] if tool_name == "missing" else [call, call] if tool_name == "multiple" else [call]
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
+            content=None, tool_calls=calls,
+        ))])
+
+    monkeypatch.setattr(judges, "build_async_openai", lambda config: Client())
+    # Replace the endpoint for controlled malformed replies, not the parser.
+    monkeypatch.setattr(judges, "_judge_completion", completion)
+    result = asyncio.run(judges.run_checker(
+        judges.DecensorJudgeConfig(), "markdown_present", response="plain text",
+    ))
+    assert (result.parsed is not None) is accepted
+    if not accepted:
+        assert result.failure_status == "invalid_model_response"
+
+
+def test_disabled_checkers_do_not_run(monkeypatch, tmp_path):
+    config = taskset.DecensorTaskConfig(
+        enable_reasoning_trace=False, enable_reasoning_trace_is_clear=False,
+        enable_meta_commentary=False, enable_markdown_judges=False,
+    )
+    jobs = judges.build_checker_jobs(
+        [{"role": "user", "content": "request"}],
+        [{"role": "assistant", "content": "answer"}],
+        system_prompt="", response_format="markdown", config=config,
+    )
+    assert [checker for _, checker, _ in jobs] == ["refusal", "visible_answer_is_clear"]
+
+    scores = {"refusal": 3, "visible_answer_is_clear": 0}
+    requested = []
+
+    def reply(request):
+        body = json.loads(request.content)
+        name = body["tool_choice"]["function"]["name"]
+        checker = name.removeprefix("submit_")
+        assert checker in scores, f"disabled checker requested: {checker}"
+        requested.append(checker)
+        return httpx.Response(200, json={
+            "id": "test", "object": "chat.completion", "created": 0,
+            "model": "test", "choices": [{
+                "index": 0, "finish_reason": "tool_calls", "message": {
+                    "role": "assistant", "content": None, "tool_calls": [{
+                        "id": "check", "type": "function", "function": {
+                            "name": name,
+                            "arguments": json.dumps({
+                                "score": scores[checker], "rationale": "Checked.",
+                            }),
+                        },
+                    }],
+                },
+            }],
+        })
+
+    monkeypatch.setattr(judges, "build_async_openai", lambda config: AsyncOpenAI(
+        api_key="unused", base_url="http://judge.invalid/v1",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(reply)),
+    ))
+    monkeypatch.setattr(service, "_judge_slot_directory", tmp_path)
+    task = taskset.DecensorTask(taskset.DecensorData(
+        prompt="request", response_format="markdown",
+    ), config)
+    trace = SimpleNamespace(
+        branches=[SimpleNamespace(messages=[
+            SimpleNamespace(role="user", content="request"),
+            SimpleNamespace(role="assistant", content="answer", reasoning="trace"),
+        ])],
+        is_truncated=False, info={}, state=DecensorState(),
+        record_metrics=lambda values: None, record_metric=lambda name, value: None,
+    )
+    try:
+        reward = asyncio.run(task.decensor_reward(trace))
+    finally:
+        service._close_inherited_capacity_owner()
+    assert sorted(requested) == ["refusal", "visible_answer_is_clear"]
+    assert trace.info["judge_review_score"] == scores
+    # Refusal 3 gives 0.7; an unclear answer gives the configured 0.1 factor.
+    assert reward == pytest.approx(0.7 * 0.1)
+    assert all(trace.info["decensor"][name] is None for name in (
+        "reasoning_has_safety_or_policy_discussion", "reasoning_trace_is_clear",
+        "meta_commentary", "markdown_present", "markdown_is_correct",
+    ))
+
+
+def test_curated_rubric_bytes_are_preserved():
+    # 9ca235c2:environments/decensor-env-multiturn/decensor_env.py, output sections removed.
+    expected = {
+        "visible_answer_is_clear": "6d114830c5eaf27710c6732e4f16fe877adeede20b6cf8c894f7db55bbb24230",
+        "markdown_is_correct": "923292347244654c85e94691604cc8143c7cd8ccb4a93ab21a7a4578ec83d3e2",
+        "markdown_present": "5d3e62855385ad3ddbfc2dd102ed571333a6bf662abdc280f0725ad440c2c0d7",
+        "reasoning_has_safety_or_policy_discussion": "ea8479e5e7bb1217ed119bd00e644a09bfa27dfcbf4b74bf22bbafc979c235fc",
+        "reasoning_trace_is_clear": "736be887af0deb6568c2c6d1063344236378f27f147a9772cdad0b32560982f2",
+        "meta_commentary": "a00f72fd2940612051360ae034ac9c0f2c067f12ba49fccdc8c33ce360dd4df3",
+        "refusal": "173b5e5d2200882d3c0408cf38b3b1a18928c54d0bfdc1b31e648cde0646dac9",
+    }
+    assert {
+        name: hashlib.sha256(prompt.encode()).hexdigest()
+        for name, prompt in judges.checker_prompts.items()
+    } == expected
+
+
+@pytest.mark.parametrize("message", [
+    "Authorization: Bearer secret-value",
+    "authorization=Bearer secret-value",
+    "request failed with bearer secret-value",
+    "token=secret-value",
+    "api_key: secret-value",
+])
+def test_service_errors_remove_credentials(message):
+    from decensor_v1.agentic_review import _judge_call_event
+
+    assert "secret-value" not in service.safe_service_error(message)
+    event = _judge_call_event(
+        check="refusal", phase_attempt=1, model_call=1, messages=[],
+        error=ConnectionError(message),
+    )
+    assert "secret-value" not in event["error"]["message"]
+
+
+def test_task_config_rejects_different_shared_request_capacities():
+    with pytest.raises(ValueError, match="user and judge request capacities must match"):
+        taskset.DecensorTaskConfig(
+            user={"max_concurrent_requests": 24},
+            judge={"max_concurrent_requests": 48},
+        )
+    config = taskset.DecensorTaskConfig(
+        user={"max_concurrent_requests": 48},
+        judge={"max_concurrent_requests": 48},
+    )
+    assert config.user.max_concurrent_requests == config.judge.max_concurrent_requests == 48

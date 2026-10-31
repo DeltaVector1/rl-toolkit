@@ -42,6 +42,7 @@ _judge_capacity_owner_value: int | None = None
 
 def safe_service_error(error: object) -> str:
     message = " ".join(str(error).split())
+    message = re.sub(r"(?i)\bbearer\s+\S+", "Bearer [removed]", message)
     message = re.sub(
         r"(?i)(authorization|api[-_ ]?key|token)(\s*[:=]\s*)([^, }]+)",
         r"\1\2[removed]",

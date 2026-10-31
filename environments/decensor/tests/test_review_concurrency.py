@@ -17,8 +17,8 @@ def test_reward_reviews_overlap_across_rollouts(monkeypatch):
         four_started = asyncio.Event()
         release = asyncio.Event()
 
-        async def review(config, source):
-            episode = source.episode
+        async def review(config, checker, **fields):
+            episode = fields["episode"]
             active[episode] += 1
             peaks[episode] = max(peaks[episode], active[episode])
             if sum(active.values()) == 4:
@@ -31,13 +31,13 @@ def test_reward_reviews_overlap_across_rollouts(monkeypatch):
         async def request(name, operation, **kwargs):
             return await operation()
 
-        monkeypatch.setattr(taskset, "run_agentic_review", review)
+        monkeypatch.setattr(taskset, "run_checker", review)
         monkeypatch.setattr(taskset, "request_judge_score", request)
         monkeypatch.setattr(taskset, "find_model_response_failure", lambda *a, **k: (None, {}))
         monkeypatch.setattr(
-            taskset, "build_turn_review_sources",
+            taskset, "build_checker_jobs",
             lambda prompt, completion, **kwargs: [
-                SimpleNamespace(episode=completion[0], turns=[SimpleNamespace(turn=i)])
+                (f"check_{i}", "refusal", {"episode": completion[0]})
                 for i in range(4)
             ],
         )
@@ -139,30 +139,33 @@ def test_rollouts_share_judge_transport_capacity(monkeypatch, tmp_path):
             completions=SimpleNamespace(create=create),
         ))
 
-        async def review(config, source):
-            reviews[source.episode] += 1
+        async def review(config, checker, **fields):
+            episode = fields["episode"]
+            reviews[episode] += 1
             if sum(reviews.values()) == 4:
                 four_reviews.set()
             try:
                 await agentic_review._judge_completion(
-                    client, config, episode=source.episode,
+                    client, config, episode=episode,
                 )
             finally:
-                reviews[source.episode] -= 1
+                reviews[episode] -= 1
 
-        monkeypatch.setattr(taskset, "run_agentic_review", review)
+        monkeypatch.setattr(taskset, "run_checker", review)
         monkeypatch.setattr(taskset, "find_model_response_failure", lambda *a, **k: (None, {}))
         monkeypatch.setattr(
-            taskset, "build_turn_review_sources",
+            taskset, "build_checker_jobs",
             lambda prompt, completion, **kwargs: [
-                SimpleNamespace(episode=completion[0], turns=[SimpleNamespace(turn=i)])
+                (f"check_{i}", "refusal", {"episode": completion[0]})
                 for i in range(4)
             ],
         )
         jobs = []
         for episode in range(2):
-            config = taskset.DecensorTaskConfig()
-            config.judge.max_concurrent_requests = 3
+            config = taskset.DecensorTaskConfig(
+                user={"max_concurrent_requests": 3},
+                judge={"max_concurrent_requests": 3},
+            )
             task = SimpleNamespace(
                 config=config,
                 data=SimpleNamespace(

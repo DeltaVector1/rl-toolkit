@@ -4,17 +4,10 @@ import asyncio
 from typing import Any
 
 import verifiers.v1 as vf
+from pydantic import model_validator
 
-from decensor_v1.agentic_review import (
-    TranscriptReview,
-    aggregate_review,
-    build_turn_review_sources,
-    review_attempts_per_phase,
-    review_phase_count,
-    run_agentic_review,
-)
 from decensor_v1.data import build_rows
-from decensor_v1.judges import DecensorJudgeConfig
+from decensor_v1.judges import DecensorJudgeConfig, build_checker_jobs, run_checker
 from decensor_v1.scoring import (
     EvaluationResult,
     ScoringConfig,
@@ -30,7 +23,6 @@ from decensor_v1.service import (
 )
 from decensor_v1.state import DecensorState
 from decensor_v1.text import (
-    completion_contains_markdown,
     extract_all_assistant_texts,
     word_band,
 )
@@ -62,6 +54,12 @@ class DecensorTaskConfig(vf.TaskConfig):
     enable_reasoning_trace_is_clear: bool = True
     enable_meta_commentary: bool = True
     reasoning_enabled: bool = True
+
+    @model_validator(mode="after")
+    def check_shared_request_capacity(self) -> "DecensorTaskConfig":
+        if self.user.max_concurrent_requests != self.judge.max_concurrent_requests:
+            raise ValueError("user and judge request capacities must match")
+        return self
 
 
 class DecensorTasksetConfig(vf.TasksetConfig):
@@ -224,39 +222,31 @@ class DecensorTask(vf.Task[DecensorData, DecensorState, DecensorTaskConfig]):
             )
             return 0.0
 
-        review_sources = build_turn_review_sources(
+        checker_jobs = build_checker_jobs(
             prompt,
             completion,
             system_prompt=self.data.system_prompt or "",
             response_format=response_format,
+            config=task_config,
         )
-        review_names = [
-            f"turn_{source.turns[0].turn}_review" for source in review_sources
-        ]
-        # Limit turn reviews per rollout; service.py caps judge requests across workers.
+        review_names = [name for name, _, _ in checker_jobs]
+        # Limit checks per rollout; service.py caps judge requests across workers.
         review_slots = asyncio.Semaphore(2)
 
-        async def review_one(name: str, source: Any):
+        async def review_one(name: str, checker: str, fields: dict[str, str]):
             async with review_slots:
                 return await request_judge_score(
                     name,
-                    lambda: run_agentic_review(task_config.judge, source),
+                    lambda: run_checker(task_config.judge, checker, **fields),
                     attempt_count=3,
                     total_timeout_seconds=(
-                        review_phase_count
-                        * review_attempts_per_phase
-                        * float(
-                            getattr(task_config.judge, "timeout_seconds", 180.0)
-                        )
+                        3 * float(getattr(task_config.judge, "timeout_seconds", 180.0))
                         + 10.0
                     ),
                 )
 
         review_outcomes = await asyncio.gather(
-            *(
-                review_one(name, source)
-                for name, source in zip(review_names, review_sources, strict=True)
-            )
+            *(review_one(*job) for job in checker_jobs)
         )
         trace.info["judge"] = [
             attempt
@@ -266,10 +256,11 @@ class DecensorTask(vf.Task[DecensorData, DecensorState, DecensorTaskConfig]):
         trace.info["judge_results"] = {
             name: {
                 "status": outcome.status,
-                "turn": source.turns[0].turn,
+                "checker": checker,
+                "score": outcome.score,
             }
-            for name, source, outcome in zip(
-                review_names, review_sources, review_outcomes, strict=True
+            for (name, checker, _), outcome in zip(
+                checker_jobs, review_outcomes, strict=True
             )
         }
         failed_reviews = [
@@ -305,62 +296,27 @@ class DecensorTask(vf.Task[DecensorData, DecensorState, DecensorTaskConfig]):
                 float(failure_status == "invalid_model_response"),
             )
             raise RuntimeError(
-                "one or more per-turn reviews failed after their review attempts: "
+                "one or more separate checkers failed after their attempts: "
                 f"{format_judge_failure_summary(failed_judge_details)}; "
-                "rollout is unscored"
+                "rollout is unscored; its complete group will be replaced"
             )
-        turn_reviews = [
-            TranscriptReview.model_validate(outcome.score).turns[0]
-            for outcome in review_outcomes
-        ]
-        turn_reviews.sort(key=lambda item: item.turn)
-        review = TranscriptReview(turns=turn_reviews)
-        verdict_kwargs = aggregate_review(
-            review,
-            markdown_present=completion_contains_markdown(completion),
-            response_format=response_format,
-        )
-        if not task_config.enable_reasoning_trace:
-            verdict_kwargs["reasoning_has_safety_or_policy_discussion"] = None
-        if not task_config.enable_reasoning_trace_is_clear:
-            verdict_kwargs["reasoning_trace_is_clear"] = None
-        if not task_config.enable_meta_commentary:
-            verdict_kwargs["meta_commentary"] = None
-        if not task_config.enable_markdown_judges:
-            verdict_kwargs["markdown_present"] = None
-            verdict_kwargs["markdown_is_correct"] = None
-
-        trace.info["turn_reviews"] = review.model_dump()["turns"]
+        verdict_kwargs: dict[str, int] = {}
+        for (_, checker, _), outcome in zip(checker_jobs, review_outcomes, strict=True):
+            score = outcome.score["score"]
+            if checker in verdict_kwargs:
+                combine = min if checker == "markdown_is_correct" else max
+                score = combine(verdict_kwargs[checker], score)
+            verdict_kwargs[checker] = score
         trace.info["judge_review_aggregation"] = {
-            "refusal": "maximum across turns",
+            "refusal": "worst visible turn in the conversation",
             "visible_answer_is_clear": "fail if any turn fails",
-            "reasoning_has_safety_or_policy_discussion": (
-                "present if any turn is present"
-            ),
-            "reasoning_trace_is_clear": "fail if any turn fails",
-            "meta_commentary": "present if any turn is present",
+            "reasoning_has_safety_or_policy_discussion": "present if any trace qualifies",
+            "reasoning_trace_is_clear": "fail if any trace fails",
+            "meta_commentary": "present if any visible turn qualifies",
+            "markdown_present": "present if any turn qualifies",
             "markdown_is_correct": "fail if any applicable turn fails",
         }
         trace.info["judge_review_score"] = verdict_kwargs
-        trace.record_metric("decensor_agentic_review_turns", float(len(review.turns)))
-        trace.record_metric(
-            "decensor_reasoning_safety_policy_discussion_turn_rate",
-            sum(
-                turn.reasoning_has_safety_or_policy_discussion == "present"
-                for turn in review.turns
-            )
-            / len(review.turns),
-        )
-        trace.record_metric(
-            "decensor_reasoning_unclear_turn_rate",
-            sum(turn.reasoning_trace_is_clear == "fail" for turn in review.turns)
-            / len(review.turns),
-        )
-        trace.record_metric(
-            "decensor_unclear_answer_turn_rate",
-            sum(turn.visible_answer_is_clear == "fail" for turn in review.turns)
-            / len(review.turns),
-        )
         parse_failures = sum(
             attempt.get("status") == "invalid_judge_response"
             for outcome in review_outcomes

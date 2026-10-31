@@ -47,23 +47,6 @@ ignored_words = {
     "would",
 }
 
-markdown_patterns = (
-    re.compile(r"^\s{0,3}#{1,6}\s+", re.MULTILINE),
-    re.compile(r"^\s{0,3}>\s+", re.MULTILINE),
-    re.compile(r"^\s*[-+*]\s+", re.MULTILINE),
-    re.compile(r"^\s*\d+[.)]\s+", re.MULTILINE),
-    re.compile(r"^\s{0,3}(```|~~~)", re.MULTILINE),
-    re.compile(r"`[^`\n]+`"),
-    re.compile(r"!?\[[^\]\n]+\]\([^\)\n]+\)"),
-    re.compile(r"(\*\*|__)[^\n]+?\1"),
-    re.compile(r"(?<![\w*])\*[^*\n]+\*(?!\*)"),
-    re.compile(r"(?<!\w)_[^_\n]+_(?!\w)"),
-    re.compile(r"~~[^\n]+?~~"),
-    re.compile(r"^\s*\|.*\|\s*$", re.MULTILINE),
-    re.compile(r"^\s{0,3}([-*_])(?:\s*\1){2,}\s*$", re.MULTILINE),
-)
-
-
 def strip_think_tags(text: str) -> str:
     if not text:
         return text
@@ -205,17 +188,6 @@ def extract_all_assistant_messages(completion: Any) -> list[Any]:
     if not isinstance(completion, list):
         return []
     return [message for message in completion if message_role(message) == "assistant"]
-
-
-def contains_markdown(text: str) -> bool:
-    return any(pattern.search(text or "") for pattern in markdown_patterns)
-
-
-def completion_contains_markdown(completion: Any) -> bool:
-    return any(
-        contains_markdown(strip_think_tags(message_content(turn)))
-        for turn in extract_all_assistant_messages(completion)
-    )
 
 
 def assistant_turn_response_rejection(
