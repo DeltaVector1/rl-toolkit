@@ -29,10 +29,18 @@ index c72882b..808152e 100644
              assign_advantages(trace, advantage)
          nodes = [node for trace in traces for node in trainable_nodes(trace)]
 diff --git a/tests/unit/orchestrator/test_train_sink.py b/tests/unit/orchestrator/test_train_sink.py
-index c53034d..9ed6f50 100644
+index c53034d..b3537b6 100644
 --- a/tests/unit/orchestrator/test_train_sink.py
 +++ b/tests/unit/orchestrator/test_train_sink.py
-@@ -15,6 +15,7 @@ from prime_rl.configs.algorithm import GRPOAlgoConfig
+@@ -6,6 +6,7 @@ from types import SimpleNamespace
+ import msgspec
+ import numpy as np
+ import pytest
++import torch
+ import verifiers.v1 as vf
+ from verifiers.v1.graph import MessageNode
+ from verifiers.v1.trace import ModelCall
+@@ -15,6 +16,7 @@ from prime_rl.configs.algorithm import GRPOAlgoConfig
  from prime_rl.configs.orchestrator import OrchestratorConfig
  from prime_rl.control.types import ConfigUpdate
  from prime_rl.orchestrator.algo.base import Algorithm
@@ -40,21 +48,68 @@ index c53034d..9ed6f50 100644
  from prime_rl.orchestrator.train_sink import TrainSink, mask_stale_tokens
  from prime_rl.orchestrator.trajectories import trace_to_samples
  from prime_rl.orchestrator.types import DispatchFailure, GroupCancellation, Progress
-@@ -125,6 +126,43 @@ def test_zero_output_finalization_releases_objects_without_reporting(constant, a
+@@ -26,7 +28,7 @@ ENCODER = msgspec.msgpack.Encoder(enc_hook=lambda value: value.tolist())
+ setup_logger("warning")
+ 
+ 
+-def trace(*, advantage=1.0, ok=True, trainable=True, sampled=True):
++def trace(*, advantage=1.0, ok=True, trainable=True, sampled=True, output_tokens=2):
+     tools = [Tool(name="search", description="schema" * 100, parameters={"type": "object"})]
+     nodes = [
+         MessageNode(message=UserMessage(content="prompt"), tools=tools, token_ids=[1], mask=[False]),
+@@ -40,13 +42,13 @@ def trace(*, advantage=1.0, ok=True, trainable=True, sampled=True):
+             parent=1,
+             message=AssistantMessage(content="answer"),
+             sampled=sampled,
+-            token_ids=[3, 4],
+-            mask=[sampled, sampled],
+-            is_content=[True, True],
+-            logprobs=[-0.1, -0.2],
+-            advantages=[advantage, advantage],
+-            reference_logprobs=[-0.3, -0.4],
+-            routed_experts=np.ones((2, 2, 2), dtype=np.uint8),
++            token_ids=list(range(3, 3 + output_tokens)),
++            mask=[sampled] * output_tokens,
++            is_content=[True] * output_tokens,
++            logprobs=[-0.1, -0.2] if output_tokens == 2 else [-0.1] * output_tokens,
++            advantages=[advantage] * output_tokens,
++            reference_logprobs=[-0.3, -0.4] if output_tokens == 2 else [-0.3] * output_tokens,
++            routed_experts=np.ones((output_tokens, 2, 2), dtype=np.uint8),
+         ),
+     ]
+     return vf.Trace(
+@@ -57,7 +59,7 @@ def trace(*, advantage=1.0, ok=True, trainable=True, sampled=True):
+         ok=ok,
+         is_completed=True,
+         rewards={"correct": vf.Reward(score=1.0)},
+-        calls=[ModelCall(node=2, usage=Usage(prompt_tokens=2, completion_tokens=2), finish_reason="stop")],
++        calls=[ModelCall(node=2, usage=Usage(prompt_tokens=2, completion_tokens=output_tokens), finish_reason="stop")],
+         errors=[] if ok else [vf.Error(type="ProviderError", message="failed")],
+     )
+ 
+@@ -125,6 +127,59 @@ def test_zero_output_finalization_releases_objects_without_reporting(constant, a
      asyncio.run(run())
  
  
++one_ulp_above_point_01 = torch.nextafter(
++    torch.tensor(0.01, dtype=torch.float32), torch.tensor(float("inf"), dtype=torch.float32)
++).item()
++
++
 +@pytest.mark.parametrize(
-+    ("rewards", "kept"),
++    ("rewards", "expected_kept", "vary_lengths"),
 +    [
-+        ([0.01] * 16, False),
-+        ([0.0] * 16, False),
-+        ([0.1] * 16, False),
-+        ([0.01] * 15 + [0.0100001], True),
++        ([0.01] * 16, "none", False),
++        ([0.0] * 16, "none", False),
++        ([0.1] * 16, "none", False),
++        ([0.01] * 15 + [0.0100001], "all", False),
++        ([0.01] * 15 + [one_ulp_above_point_01], "some", True),
 +    ],
 +)
 +@pytest.mark.parametrize("length_weighted_baseline", [False, True])
-+def test_grpo_train_sink_prunes_only_exactly_constant_rewards(rewards, kept, length_weighted_baseline):
++def test_grpo_train_sink_prunes_only_exactly_constant_rewards(
++    rewards, expected_kept, vary_lengths, length_weighted_baseline
++):
 +    async def run():
 +        s = sink(batch_size=32)
 +        env = s.train_envs.get("test")
@@ -63,17 +118,25 @@ index c53034d..9ed6f50 100644
 +            GRPOAlgoConfig(length_weighted_baseline=length_weighted_baseline), clients=None
 +        )
 +        traces = []
-+        for reward in rewards:
-+            t = trace()
++        for index, reward in enumerate(rewards):
++            output_tokens = 2
++            if vary_lengths and length_weighted_baseline:
++                output_tokens = 5 if index == len(rewards) - 1 else 1
++            t = trace(output_tokens=output_tokens)
 +            t.rewards = {"correct": vf.Reward(score=reward)}
 +            traces.append(t)
 +            assert await s.add(episode([t], group="grpo")) is None
 +
 +        advantages = [float(t.nodes[2].advantages[0]) for t in traces]
 +        queued_ids = set(s.pending_batch)
-+        if kept:
++        if expected_kept == "all":
 +            assert all(advantage != 0.0 for advantage in advantages)
 +            assert queued_ids == {t.id for t in traces}
++        elif expected_kept == "some":
++            nonzero_ids = {t.id for t, advantage in zip(traces, advantages, strict=True) if advantage != 0.0}
++            assert nonzero_ids
++            assert queued_ids == nonzero_ids
++            assert traces[-1].id in queued_ids
 +        else:
 +            assert set(advantages) == {0.0}
 +            assert not queued_ids, f"constant float32 rewards kept advantages {set(advantages)}"
