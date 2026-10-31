@@ -1,8 +1,8 @@
 diff --git a/src/prime_rl/orchestrator/algo/grpo.py b/src/prime_rl/orchestrator/algo/grpo.py
-index c72882b..808152e 100644
+index c72882b..c77a1d2 100644
 --- a/src/prime_rl/orchestrator/algo/grpo.py
 +++ b/src/prime_rl/orchestrator/algo/grpo.py
-@@ -82,14 +82,17 @@ class GRPOAlgorithm(Algorithm):
+@@ -82,14 +82,21 @@ class GRPOAlgorithm(Algorithm):
              )
              penalty = rewards.mean() * penalty_frac
              shaped_rewards = rewards - penalty
@@ -14,7 +14,11 @@ index c72882b..808152e 100644
 -            )
 -            baseline = (lengths * shaped_rewards).sum() / lengths.sum()
 -        advantages = shaped_rewards - baseline
-+        if shaped_rewards.numel() and torch.equal(shaped_rewards, shaped_rewards[0].expand_as(shaped_rewards)):
++        if (
++            shaped_rewards.numel()
++            and torch.isfinite(shaped_rewards).all()
++            and torch.equal(shaped_rewards, shaped_rewards[0].expand_as(shaped_rewards))
++        ):
 +            advantages = torch.zeros_like(shaped_rewards)
 +        else:
 +            baseline = shaped_rewards.mean()
@@ -29,7 +33,7 @@ index c72882b..808152e 100644
              assign_advantages(trace, advantage)
          nodes = [node for trace in traces for node in trainable_nodes(trace)]
 diff --git a/tests/unit/orchestrator/test_train_sink.py b/tests/unit/orchestrator/test_train_sink.py
-index c53034d..b3537b6 100644
+index c53034d..11e51b0 100644
 --- a/tests/unit/orchestrator/test_train_sink.py
 +++ b/tests/unit/orchestrator/test_train_sink.py
 @@ -6,6 +6,7 @@ from types import SimpleNamespace
@@ -87,7 +91,7 @@ index c53034d..b3537b6 100644
          errors=[] if ok else [vf.Error(type="ProviderError", message="failed")],
      )
  
-@@ -125,6 +127,59 @@ def test_zero_output_finalization_releases_objects_without_reporting(constant, a
+@@ -125,6 +127,63 @@ def test_zero_output_finalization_releases_objects_without_reporting(constant, a
      asyncio.run(run())
  
  
@@ -102,6 +106,7 @@ index c53034d..b3537b6 100644
 +        ([0.01] * 16, "none", False),
 +        ([0.0] * 16, "none", False),
 +        ([0.1] * 16, "none", False),
++        ([float("inf")] * 16, "nonfinite", False),
 +        ([0.01] * 15 + [0.0100001], "all", False),
 +        ([0.01] * 15 + [one_ulp_above_point_01], "some", True),
 +    ],
@@ -137,6 +142,9 @@ index c53034d..b3537b6 100644
 +            assert nonzero_ids
 +            assert queued_ids == nonzero_ids
 +            assert traces[-1].id in queued_ids
++        elif expected_kept == "nonfinite":
++            assert all(np.isnan(advantage) for advantage in advantages)
++            assert queued_ids == {t.id for t in traces}
 +        else:
 +            assert set(advantages) == {0.0}
 +            assert not queued_ids, f"constant float32 rewards kept advantages {set(advantages)}"
