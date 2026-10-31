@@ -1,0 +1,86 @@
+diff --git a/src/prime_rl/orchestrator/algo/grpo.py b/src/prime_rl/orchestrator/algo/grpo.py
+index c72882b..808152e 100644
+--- a/src/prime_rl/orchestrator/algo/grpo.py
++++ b/src/prime_rl/orchestrator/algo/grpo.py
+@@ -82,14 +82,17 @@ class GRPOAlgorithm(Algorithm):
+             )
+             penalty = rewards.mean() * penalty_frac
+             shaped_rewards = rewards - penalty
+-        baseline = shaped_rewards.mean()
+-        if self.length_weighted_baseline:
+-            lengths = torch.tensor(
+-                [sum(int(np.count_nonzero(node.mask)) for node in trainable_nodes(trace)) for trace in traces],
+-                dtype=rewards.dtype,
+-            )
+-            baseline = (lengths * shaped_rewards).sum() / lengths.sum()
+-        advantages = shaped_rewards - baseline
++        if shaped_rewards.numel() and torch.equal(shaped_rewards, shaped_rewards[0].expand_as(shaped_rewards)):
++            advantages = torch.zeros_like(shaped_rewards)
++        else:
++            baseline = shaped_rewards.mean()
++            if self.length_weighted_baseline:
++                lengths = torch.tensor(
++                    [sum(int(np.count_nonzero(node.mask)) for node in trainable_nodes(trace)) for trace in traces],
++                    dtype=rewards.dtype,
++                )
++                baseline = (lengths * shaped_rewards).sum() / lengths.sum()
++            advantages = shaped_rewards - baseline
+         for trace, advantage in zip(traces, advantages.tolist(), strict=True):
+             assign_advantages(trace, advantage)
+         nodes = [node for trace in traces for node in trainable_nodes(trace)]
+diff --git a/tests/unit/orchestrator/test_train_sink.py b/tests/unit/orchestrator/test_train_sink.py
+index c53034d..9ed6f50 100644
+--- a/tests/unit/orchestrator/test_train_sink.py
++++ b/tests/unit/orchestrator/test_train_sink.py
+@@ -15,6 +15,7 @@ from prime_rl.configs.algorithm import GRPOAlgoConfig
+ from prime_rl.configs.orchestrator import OrchestratorConfig
+ from prime_rl.control.types import ConfigUpdate
+ from prime_rl.orchestrator.algo.base import Algorithm
++from prime_rl.orchestrator.algo.grpo import GRPOAlgorithm
+ from prime_rl.orchestrator.train_sink import TrainSink, mask_stale_tokens
+ from prime_rl.orchestrator.trajectories import trace_to_samples
+ from prime_rl.orchestrator.types import DispatchFailure, GroupCancellation, Progress
+@@ -125,6 +126,43 @@ def test_zero_output_finalization_releases_objects_without_reporting(constant, a
+     asyncio.run(run())
+ 
+ 
++@pytest.mark.parametrize(
++    ("rewards", "kept"),
++    [
++        ([0.01] * 16, False),
++        ([0.0] * 16, False),
++        ([0.1] * 16, False),
++        ([0.01] * 15 + [0.0100001], True),
++    ],
++)
++@pytest.mark.parametrize("length_weighted_baseline", [False, True])
++def test_grpo_train_sink_prunes_only_exactly_constant_rewards(rewards, kept, length_weighted_baseline):
++    async def run():
++        s = sink(batch_size=32)
++        env = s.train_envs.get("test")
++        env.config.group_size = 16
++        env.algorithm = GRPOAlgorithm(
++            GRPOAlgoConfig(length_weighted_baseline=length_weighted_baseline), clients=None
++        )
++        traces = []
++        for reward in rewards:
++            t = trace()
++            t.rewards = {"correct": vf.Reward(score=reward)}
++            traces.append(t)
++            assert await s.add(episode([t], group="grpo")) is None
++
++        advantages = [float(t.nodes[2].advantages[0]) for t in traces]
++        queued_ids = set(s.pending_batch)
++        if kept:
++            assert all(advantage != 0.0 for advantage in advantages)
++            assert queued_ids == {t.id for t in traces}
++        else:
++            assert set(advantages) == {0.0}
++            assert not queued_ids, f"constant float32 rewards kept advantages {set(advantages)}"
++
++    asyncio.run(run())
++
++
+ def test_queued_trace_does_not_own_discarded_siblings():
+     async def run():
+         kept = trace()
