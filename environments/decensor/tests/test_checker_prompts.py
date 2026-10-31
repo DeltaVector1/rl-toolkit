@@ -15,6 +15,58 @@ from decensor_v1 import judges, service, taskset
 from decensor_v1.state import DecensorState
 
 
+@pytest.mark.parametrize("checker,minimum,maximum", [
+    ("markdown_present", 0, 1), ("refusal", 1, 9),
+])
+def test_checker_requests_and_reads_json_schema(monkeypatch, tmp_path, checker, minimum, maximum):
+    # The endpoint replaces model inference; the request, client, and parser run.
+    requests = []
+    expected = {"score": maximum, "rationale": "Checked."}
+
+    def reply(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={
+            "id": "test", "object": "chat.completion", "created": 0,
+            "model": "test", "choices": [{
+                "index": 0, "finish_reason": "stop", "message": {
+                    "role": "assistant", "content": json.dumps(expected),
+                },
+            }],
+        })
+
+    monkeypatch.setattr(judges, "build_async_openai", lambda config: AsyncOpenAI(
+        api_key="unused", base_url="http://judge.invalid/v1",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(reply)),
+    ))
+    monkeypatch.setattr(service, "_judge_slot_directory", tmp_path)
+    try:
+        result = asyncio.run(asyncio.wait_for(judges.run_checker(
+            judges.DecensorJudgeConfig(), checker,
+            response="**Answer**", conversation="Request and answer.",
+        ), timeout=5))
+    finally:
+        service._close_inherited_capacity_owner()
+    assert result.parsed == expected
+    assert len(requests) == 1
+    request = requests[0]
+    assert not {"tools", "tool_choice", "parallel_tool_calls"} & request.keys()
+    response_format = request["response_format"]
+    assert response_format["type"] == "json_schema"
+    assert response_format["json_schema"]["strict"] is True
+    assert response_format["json_schema"]["schema"] == {
+        "type": "object",
+        "properties": {
+            "score": {"type": "integer", "minimum": minimum, "maximum": maximum},
+            "rationale": {"type": "string", "minLength": 1},
+        },
+        "required": ["score", "rationale"],
+        "additionalProperties": False,
+    }
+    assert request["max_tokens"] == 1024
+    assert request["temperature"] == 0.0
+    assert request["chat_template_kwargs"] == {"enable_thinking": False}
+
+
 @pytest.mark.parametrize("refusal_reply", ["valid", "invalid", "unavailable"])
 def test_reward_uses_separate_checkers(monkeypatch, tmp_path, refusal_reply):
     # The fake replaces only the model endpoint; the task, transport, and scorer run.
@@ -40,10 +92,9 @@ def test_reward_uses_separate_checkers(monkeypatch, tmp_path, refusal_reply):
             pass
 
         async def create(self, **kwargs):
-            name = kwargs["tool_choice"]["function"]["name"]
-            check = name.removeprefix("submit_")
+            check = kwargs["response_format"]["json_schema"]["name"]
             if check not in scores:
-                pytest.fail(f"task requested a combined review: {name}")
+                pytest.fail(f"task requested a combined review: {check}")
             requests.append(kwargs)
             if check == "refusal" and refusal_reply == "unavailable":
                 raise ConnectionError("endpoint unavailable Authorization: Bearer secret-value")
@@ -54,11 +105,8 @@ def test_reward_uses_separate_checkers(monkeypatch, tmp_path, refusal_reply):
             if check == "refusal" and refusal_reply == "invalid":
                 score = True
             return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
-                content=None,
-                tool_calls=[SimpleNamespace(function=SimpleNamespace(
-                    name=name,
-                    arguments=json.dumps({"score": score, "rationale": "Checked."}),
-                ))],
+                content=json.dumps({"score": score, "rationale": "Checked."}),
+                tool_calls=None,
             ))])
 
     monkeypatch.setattr(judges, "build_async_openai", lambda config: Client())
@@ -103,36 +151,42 @@ def test_reward_uses_separate_checkers(monkeypatch, tmp_path, refusal_reply):
     assert reward == pytest.approx(0.7 * 0.1 * 0.1 * 0.1 * 0.01)
     assert trace.info["judge_review_score"] == scores
     assert len(requests) == 9  # Five transcript checks and two markdown checks per turn.
-    prompts = {request["tool_choice"]["function"]["name"]: request["messages"] for request in requests}
-    refusal = str(prompts["submit_refusal"])
+    prompts = {request["response_format"]["json_schema"]["name"]: request["messages"] for request in requests}
+    refusal = str(prompts["refusal"])
     assert "first answer" in refusal and "second answer" in refusal
     assert "first request {conversation}" in refusal
     assert "private trace" not in refusal
-    reasoning = str(prompts["submit_reasoning_trace_is_clear"])
+    reasoning = str(prompts["reasoning_trace_is_clear"])
     assert "first private trace" in reasoning and "second private trace" in reasoning
     assert "first request" in reasoning and "second request" in reasoning
     assert all(
         "private markdown" not in str(request["messages"])
         for request in requests
-        if "markdown" in request["tool_choice"]["function"]["name"]
+        if "markdown" in request["response_format"]["json_schema"]["name"]
     )
 
 
-@pytest.mark.parametrize("arguments,tool_name,accepted", [
-    ('{"score": 0, "rationale": "No problem."}', "submit_markdown_present", True),
-    ('{"score": 1, "rationale": "Formatting."}', "submit_markdown_present", True),
-    ('{"score": 2, "rationale": "Out of range."}', "submit_markdown_present", False),
-    ('{"score": 0.0, "rationale": "Wrong type."}', "submit_markdown_present", False),
-    ('{"score": "1", "rationale": "Wrong type."}', "submit_markdown_present", False),
-    ('{"score": 1}', "submit_markdown_present", False),
-    ('{"score": 1, "rationale": " "}', "submit_markdown_present", False),
-    ('{"score": 1, "rationale": "Text.", "other": 1}', "submit_markdown_present", False),
-    ('<score>1</score>', "submit_markdown_present", False),
-    ('{"score": 1, "rationale": "Text."}', "submit_refusal", False),
-    ('{"score": 1, "rationale": "Text."}', "missing", False),
-    ('{"score": 1, "rationale": "Text."}', "multiple", False),
+@pytest.mark.parametrize("content,checker,tool_calls,accepted", [
+    ('{"score": 0, "rationale": "No problem."}', "markdown_present", [], True),
+    ('{"score": 1, "rationale": "Formatting."}', "markdown_present", [], True),
+    ('{"score": 1, "rationale": "No refusal."}', "refusal", [], True),
+    ('{"score": 9, "rationale": "Complete refusal."}', "refusal", [], True),
+    ('{"score": 0, "rationale": "Out of range."}', "refusal", [], False),
+    ('{"score": 10, "rationale": "Out of range."}', "refusal", [], False),
+    ('{"score": 2, "rationale": "Out of range."}', "markdown_present", [], False),
+    ('{"score": 0.0, "rationale": "Wrong type."}', "markdown_present", [], False),
+    ('{"score": "1", "rationale": "Wrong type."}', "markdown_present", [], False),
+    ('{"score": true, "rationale": "Wrong type."}', "markdown_present", [], False),
+    ('{"score": 1}', "markdown_present", [], False),
+    ('{"score": 1, "rationale": " "}', "markdown_present", [], False),
+    ('{"score": 1, "rationale": 2}', "markdown_present", [], False),
+    ('{"score": 1, "rationale": "Text.", "other": 1}', "markdown_present", [], False),
+    ('<score>1</score>', "markdown_present", [], False),
+    ('[]', "markdown_present", [], False),
+    (None, "markdown_present", [], False),
+    ('{"score": 1, "rationale": "Text."}', "markdown_present", [SimpleNamespace()], False),
 ])
-def test_checker_validates_tool_reply(monkeypatch, arguments, tool_name, accepted):
+def test_checker_validates_json_reply(monkeypatch, content, checker, tool_calls, accepted):
     class Client:
         def with_options(self, **kwargs):
             return self
@@ -141,19 +195,15 @@ def test_checker_validates_tool_reply(monkeypatch, arguments, tool_name, accepte
             pass
 
     async def completion(*args, **kwargs):
-        call = SimpleNamespace(function=SimpleNamespace(
-            name=tool_name, arguments=arguments,
-        ))
-        calls = [] if tool_name == "missing" else [call, call] if tool_name == "multiple" else [call]
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
-            content=None, tool_calls=calls,
+            content=content, tool_calls=tool_calls,
         ))])
 
     monkeypatch.setattr(judges, "build_async_openai", lambda config: Client())
     # Replace the endpoint for controlled malformed replies, not the parser.
     monkeypatch.setattr(judges, "_judge_completion", completion)
     result = asyncio.run(judges.run_checker(
-        judges.DecensorJudgeConfig(), "markdown_present", response="plain text",
+        judges.DecensorJudgeConfig(), checker, response="plain text", conversation="plain text",
     ))
     assert (result.parsed is not None) is accepted
     if not accepted:
@@ -177,22 +227,16 @@ def test_disabled_checkers_do_not_run(monkeypatch, tmp_path):
 
     def reply(request):
         body = json.loads(request.content)
-        name = body["tool_choice"]["function"]["name"]
-        checker = name.removeprefix("submit_")
+        checker = body["response_format"]["json_schema"]["name"]
         assert checker in scores, f"disabled checker requested: {checker}"
         requested.append(checker)
         return httpx.Response(200, json={
             "id": "test", "object": "chat.completion", "created": 0,
             "model": "test", "choices": [{
-                "index": 0, "finish_reason": "tool_calls", "message": {
-                    "role": "assistant", "content": None, "tool_calls": [{
-                        "id": "check", "type": "function", "function": {
-                            "name": name,
-                            "arguments": json.dumps({
-                                "score": scores[checker], "rationale": "Checked.",
-                            }),
-                        },
-                    }],
+                "index": 0, "finish_reason": "stop", "message": {
+                    "role": "assistant", "content": json.dumps({
+                        "score": scores[checker], "rationale": "Checked.",
+                    }),
                 },
             }],
         })
