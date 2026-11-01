@@ -1,0 +1,252 @@
+diff --git a/packages/prime-rl-configs/src/prime_rl/configs/algorithm.py b/packages/prime-rl-configs/src/prime_rl/configs/algorithm.py
+index 8a8254c..053c555 100644
+--- a/packages/prime-rl-configs/src/prime_rl/configs/algorithm.py
++++ b/packages/prime-rl-configs/src/prime_rl/configs/algorithm.py
+@@ -244,6 +244,13 @@ class EchoAlgoConfig(GRPOAlgoConfig):
+     """Optional user-supplied filter narrowing the role-selected tokens."""
+
+
++class TailRLAlgoConfig(BaseAlgoConfig):
++    type: Literal["tail_rl"] = "tail_rl"
++    """TailRL (arXiv:2609.02987v2): group-size-scaled upper-tail reward-gap
++    weights, centered by their mean. Uses uniform reward thresholds with no
++    tuning parameter; action tokens keep the native token-mean RL loss."""
++
++
+ class MaxRLAlgoConfig(BaseAlgoConfig):
+     type: Literal["max_rl"] = "max_rl"
+     """MaxRL (arXiv:2602.02710): scalar advantage = (reward − group mean) /
+@@ -412,6 +419,7 @@ class DebugAlgoConfig(BaseAlgoConfig):
+ AlgoConfig: TypeAlias = Annotated[
+     GRPOAlgoConfig
+     | EchoAlgoConfig
++    | TailRLAlgoConfig
+     | MaxRLAlgoConfig
+     | RAEAlgoConfig
+     | HierarchicalGRPOAlgoConfig
+diff --git a/src/prime_rl/orchestrator/algo/__init__.py b/src/prime_rl/orchestrator/algo/__init__.py
+index a2f1dd6..73794f0 100644
+--- a/src/prime_rl/orchestrator/algo/__init__.py
++++ b/src/prime_rl/orchestrator/algo/__init__.py
+@@ -33,6 +33,7 @@ from prime_rl.orchestrator.algo.opsd import OPSDAlgorithm
+ from prime_rl.orchestrator.algo.rae import RAEAlgorithm
+ from prime_rl.orchestrator.algo.routing import assign_advantages, stamp_loss_routing
+ from prime_rl.orchestrator.algo.sft import SFTDistillAlgorithm
++from prime_rl.orchestrator.algo.tail_rl import TailRLAlgorithm
+
+ if TYPE_CHECKING:
+     from prime_rl.configs.algorithm import AlgoConfig
+@@ -44,6 +45,7 @@ ALGORITHM_CLASSES: dict[str, type[Algorithm]] = {
+     "grpo": GRPOAlgorithm,
+     "echo": EchoAlgorithm,
+     "max_rl": MaxRLAlgorithm,
++    "tail_rl": TailRLAlgorithm,
+     "rae": RAEAlgorithm,
+     "hierarchical_grpo": HierarchicalGRPOAlgorithm,
+     "opd": OPDAlgorithm,
+@@ -74,6 +76,7 @@ __all__ = [
+     "OPSDAlgorithm",
+     "RAEAlgorithm",
+     "SFTDistillAlgorithm",
++    "TailRLAlgorithm",
+     "build_algorithm",
+     "assign_advantages",
+     "stamp_loss_routing",
+diff --git a/src/prime_rl/orchestrator/algo/tail_rl.py b/src/prime_rl/orchestrator/algo/tail_rl.py
+new file mode 100644
+index 0000000..90002a6
+--- /dev/null
++++ b/src/prime_rl/orchestrator/algo/tail_rl.py
+@@ -0,0 +1,34 @@
++from __future__ import annotations
++
++import numpy as np
++import verifiers.v1 as vf
++
++from prime_rl.orchestrator.algo.base import Algorithm, iter_trainable_traces
++from prime_rl.orchestrator.algo.routing import assign_advantages
++
++
++class TailRLAlgorithm(Algorithm):
++    """Scaled, mean-centered TailRL estimator (arXiv:2609.02987v2, Sec. 4.2).
++
++    Each sorted reward gap contributes N / survivors to the advantage of
++    every rollout above it. The N factor matches a mean-reduced loss.
++    """
++
++    async def score_group(self, episodes: list[vf.Episode]) -> None:
++        traces = [trace for _, trace in iter_trainable_traces(episodes)]
++        if not traces:
++            return
++        rewards = np.asarray([trace.reward for trace in traces], dtype=np.float64)
++        if not np.isfinite(rewards).all():
++            raise ValueError("TailRL requires finite rewards")
++        order = np.argsort(rewards)
++        sorted_rewards = rewards[order]
++        # The minimum reward adds the same weight to every rollout, so it
++        # cancels on centering. Omit it to give constant groups exact zeros.
++        gaps = np.diff(sorted_rewards, prepend=sorted_rewards[0])
++        count = len(traces)
++        weights = count * np.cumsum(gaps / np.arange(count, 0, -1))
++        advantages = np.empty_like(weights)
++        advantages[order] = weights - weights.mean()
++        for trace, advantage in zip(traces, advantages, strict=True):
++            assign_advantages(trace, advantage)
+diff --git a/tests/unit/orchestrator/test_tail_rl.py b/tests/unit/orchestrator/test_tail_rl.py
+new file mode 100644
+index 0000000..23286df
+--- /dev/null
++++ b/tests/unit/orchestrator/test_tail_rl.py
+@@ -0,0 +1,152 @@
++import asyncio
++
++import numpy as np
++import pydantic
++import pytest
++import torch
++import verifiers.v1 as vf
++
++from prime_rl.configs.algorithm import AlgoConfig
++from prime_rl.configs.orchestrator import TrainConfig
++from prime_rl.configs.trainer import IPOLossConfig
++from prime_rl.orchestrator.algo import build_algorithm
++from prime_rl.orchestrator.trajectories import trace_to_samples
++from prime_rl.orchestrator.types import DispatchFailure
++from tests.unit.orchestrator.test_train_sink import episode, sink, trace
++
++
++def score(rewards, algorithm="tail_rl"):
++    traces = [trace() for _ in rewards]
++    for item, reward in zip(traces, rewards, strict=True):
++        item.rewards = {"correct": vf.Reward(score=reward)}
++    config = pydantic.TypeAdapter(AlgoConfig).validate_python({"type": algorithm})
++    asyncio.run(build_algorithm(config, clients=None).score_group([episode([item]) for item in traces]))
++    return traces
++
++
++@pytest.mark.parametrize(
++    "rewards, expected",
++    [
++        ([0.0, 0.2, 0.5, 1.0], [-1, -11 / 15, -2 / 15, 28 / 15]),
++        ([1.0, 0.5, 0.0, 0.5], [5 / 3, -1 / 3, -1, -1 / 3]),
++        ([0.0] * 15 + [1.0], [-1] * 15 + [15]),
++        ([0.01] * 16, [0] * 16),
++        ([0.1] * 16, [0] * 16),
++        ([0.0] * 16, [0] * 16),
++        ([1.0] * 16, [0] * 16),
++        ([0.4], [0]),
++        ([], []),
++    ],
++)
++def test_tail_rl_scaled_centered_advantages(rewards, expected):
++    traces = score(rewards)
++    for item, advantage, reward in zip(traces, expected, rewards, strict=True):
++        np.testing.assert_allclose(item.nodes[2].advantages, [advantage] * 2, rtol=1e-6, atol=0)
++        assert item.reward == reward
++        (sample,) = trace_to_samples(item, env_name="test")
++        np.testing.assert_array_equal(sample.mask, [False, False, True, True])
++        np.testing.assert_allclose(sample.advantages, [0, 0, advantage, advantage], rtol=1e-6, atol=0)
++
++
++@pytest.mark.parametrize("successes", [0, 1, 4, 15, 16])
++def test_tail_rl_matches_max_rl_on_binary_rewards(successes):
++    rewards = [0.0] * (16 - successes) + [1.0] * successes
++    for tail, maximum in zip(score(rewards), score(rewards, "max_rl"), strict=True):
++        np.testing.assert_array_equal(tail.nodes[2].advantages, maximum.nodes[2].advantages)
++
++
++def test_disabling_tail_rl_keeps_default_grpo_advantages():
++    assert TrainConfig().algo.type == "grpo"
++    for item, expected in zip(score([0.25, 0.75], "grpo"), [-0.25, 0.25], strict=True):
++        np.testing.assert_array_equal(item.nodes[2].advantages, [expected] * 2)
++
++
++@pytest.mark.parametrize("reward", [float("nan"), float("inf"), -float("inf")])
++def test_tail_rl_rejects_nonfinite_rewards(reward):
++    with pytest.raises(ValueError, match="finite rewards"):
++        score([reward] * 16)
++
++
++def test_tail_rl_preserves_small_reward_gaps():
++    low = np.float32(0.01)
++    high = np.nextafter(low, np.float32(np.inf))
++    traces = score([float(low)] * 15 + [float(high)])
++    gap = float(high) - float(low)
++    expected = [-gap] * 15 + [15 * gap]
++    np.testing.assert_allclose([item.nodes[2].advantages[0] for item in traces], expected, rtol=1e-6, atol=0)
++
++
++@pytest.mark.gpu
++@pytest.mark.parametrize("algorithm, expected", [("grpo", [-0.25, 0.25]), ("tail_rl", [-0.5, 0.5])])
++def test_algorithm_output_reaches_native_loss(algorithm, expected):
++    from prime_rl.trainer.rl.loss import compute_loss, setup_rl_loss_fn
++
++    traces = score([0.25, 0.75], algorithm)
++    samples = [sample for item in traces for sample in trace_to_samples(item, env_name="test")]
++    logprobs = [torch.tensor(sample.logprobs, requires_grad=True) for sample in samples]
++    advantages = [torch.tensor(sample.advantages) for sample in samples]
++    masks = [torch.tensor(sample.mask) for sample in samples]
++    loss, _ = compute_loss(
++        logprobs,
++        [value.detach().clone() for value in logprobs],
++        None,
++        advantages,
++        loss_mask=masks,
++        rl_weights=None,
++        ce_weights=None,
++        ref_kl_weights=None,
++        rl_loss_fn=setup_rl_loss_fn(IPOLossConfig()),
++        rl_scale=4,
++        ce_scale=1,
++        ref_kl_scale=1,
++    )
++    loss.backward()
++    assert torch.isfinite(loss)
++    for value, mask, advantage in zip(logprobs, masks, expected, strict=True):
++        torch.testing.assert_close(value.grad[mask], torch.full((2,), -advantage / 4))
++        assert torch.count_nonzero(value.grad[~mask]) == 0
++
++
++@pytest.mark.parametrize("failure", ["none", "equal", "episode", "dispatch"])
++def test_tail_rl_train_sink_requires_complete_informative_groups(failure):
++    async def run():
++        target = sink(batch_size=16)
++        env = target.train_envs.get("test")
++        env.config.group_size = 16
++        config = pydantic.TypeAdapter(AlgoConfig).validate_python({"type": "tail_rl"})
++        env.algorithm = build_algorithm(config, clients=None)
++        for index in range(16):
++            if index == 15 and failure == "dispatch":
++                batch = await target.fail(
++                    DispatchFailure(
++                        kind="train",
++                        env_name="test",
++                        group_id="g",
++                        step=1,
++                        policy_version=0,
++                        task_type="Task",
++                        task_key="key",
++                        task_hash="hash",
++                        error=vf.Error(type="ProviderError", message="failed"),
++                    )
++                )
++            else:
++                item = trace()
++                item.rewards = {"correct": vf.Reward(score=0.01 if failure == "equal" else index / 15)}
++                result = episode([item])
++                if index == 15 and failure == "episode":
++                    result.ok = False
++                batch = await target.add(result)
++            if index < 15:
++                assert batch is None
++                assert not target.pending_batch
++        if failure == "none":
++            assert batch is not None
++            assert len(batch.samples) == 16
++            assert all(np.isfinite(sample.advantages).all() for sample in batch.samples)
++        else:
++            assert batch is None
++            assert not target.pending_batch
++        assert not target.pending_groups
++
++    asyncio.run(run())
