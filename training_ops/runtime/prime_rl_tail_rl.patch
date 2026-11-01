@@ -54,7 +54,7 @@ index a2f1dd6..73794f0 100644
      "stamp_loss_routing",
 diff --git a/src/prime_rl/orchestrator/algo/tail_rl.py b/src/prime_rl/orchestrator/algo/tail_rl.py
 new file mode 100644
-index 0000000..90002a6
+index 0000000..d4d49e4
 --- /dev/null
 +++ b/src/prime_rl/orchestrator/algo/tail_rl.py
 @@ -0,0 +1,34 @@
@@ -70,8 +70,8 @@ index 0000000..90002a6
 +class TailRLAlgorithm(Algorithm):
 +    """Scaled, mean-centered TailRL estimator (arXiv:2609.02987v2, Sec. 4.2).
 +
-+    Each sorted reward gap contributes N / survivors to the advantage of
-+    every rollout above it. The N factor matches a mean-reduced loss.
++    Each sorted reward gap contributes N * gap / survivors to the advantage
++    of each rollout above it. The N factor matches a mean-reduced loss.
 +    """
 +
 +    async def score_group(self, episodes: list[vf.Episode]) -> None:
@@ -94,7 +94,7 @@ index 0000000..90002a6
 +            assign_advantages(trace, advantage)
 diff --git a/tests/unit/orchestrator/test_tail_rl.py b/tests/unit/orchestrator/test_tail_rl.py
 new file mode 100644
-index 0000000..23286df
+index 0000000..db216b1
 --- /dev/null
 +++ b/tests/unit/orchestrator/test_tail_rl.py
 @@ -0,0 +1,152 @@
@@ -155,7 +155,7 @@ index 0000000..23286df
 +        np.testing.assert_array_equal(tail.nodes[2].advantages, maximum.nodes[2].advantages)
 +
 +
-+def test_disabling_tail_rl_keeps_default_grpo_advantages():
++def test_default_grpo_advantages_are_unchanged():
 +    assert TrainConfig().algo.type == "grpo"
 +    for item, expected in zip(score([0.25, 0.75], "grpo"), [-0.25, 0.25], strict=True):
 +        np.testing.assert_array_equal(item.nodes[2].advantages, [expected] * 2)
