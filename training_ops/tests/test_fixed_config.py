@@ -21,11 +21,13 @@ def _without_identity(kind: str, config: dict) -> dict:
     result = copy.deepcopy(config)
     if kind == "trainer":
         result.pop("output_dir")
+        result.pop("max_steps")
         result["swanlab"].pop("name")
         result["swanlab"].pop("group")
         result["file_monitor"].pop("filename")
     elif kind == "orchestrator":
         result.pop("output_dir")
+        result.pop("max_steps")
         result["swanlab"].pop("name")
         result["swanlab"].pop("group")
         result["file_monitor"].pop("filename")
@@ -38,13 +40,17 @@ def _without_identity(kind: str, config: dict) -> dict:
 class FixedConfigTest(unittest.TestCase):
     def test_fixed_profile_matches_parity_except_run_identity(self):
         for filename in ("trainer.toml", "orchestrator.toml", "inference.toml"):
+            kind = filename[:-5]
             source = _load(SOURCE / filename)
             fixed = _load(FIXED / filename)
             self.assertEqual(
-                _without_identity(filename[:-5], source),
-                _without_identity(filename[:-5], fixed),
+                _without_identity(kind, source),
+                _without_identity(kind, fixed),
                 filename,
             )
+            if kind in ("trainer", "orchestrator"):
+                # a4ec0a13 extended the parity run to 244 steps; the fixed run stays at 50.
+                self.assertEqual(source["max_steps"], 244, filename)
 
         trainer = _load(FIXED / "trainer.toml")
         orchestrator = _load(FIXED / "orchestrator.toml")
