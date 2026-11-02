@@ -35,12 +35,15 @@ import ast
 import datetime
 import hashlib
 import json
+import math
 import random
 import sys
+import time
 from collections import Counter
 from pathlib import Path
 
 import calibrate_reasoning as cr
+import httpx
 
 HOST = cr.HOST
 STREAM_ROOT = cr.STREAM_ROOT
@@ -348,6 +351,365 @@ def cmd_select(args):
         "population": len(episodes),
         "checks": dict(checks),
     }
+
+
+# ----------------------------------------------------------------- judge calls
+
+JUDGE_ENDPOINT = "http://103.175.197.21:30005/v1"
+JUDGE_MODEL = "RedHatAI/gemma-4-26B-A4B-it-FP8-dynamic"
+JUDGE_ATTEMPTS = 3
+JUDGE_MAX_TOKENS = 1024
+JUDGE_MIN_P = 0.05
+COMBINATIONS = ("max", "mean", "power2", "power3")
+SIDECAR_NAME = "per-turn-scores.meta.json"
+
+
+def positive(value):
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be positive")
+    return number
+
+
+def judge_template(path=JUDGES_PATH):
+    """The system line and response schema `decensor_v1.judges.run_checker` builds.
+
+    The judge module imports verifiers, which is not installed here, so both are
+    read out of the source with ast. The response-format literal names only
+    `minimum` and `maximum`, so it evaluates with those two bound to the refusal
+    range of 1 to 9, which keeps the shape identical to the judge's own.
+    """
+    path = Path(path)
+    if not path.exists():
+        raise SystemExit(f"cannot find the judge module at {path}")
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    schema = None
+    system = None
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or node.name != "run_checker":
+            continue
+        for statement in node.body:
+            if not isinstance(statement, ast.Assign):
+                continue
+            assigned = [getattr(target, "id", None) for target in statement.targets]
+            if "response_format" in assigned and schema is None:
+                schema = eval(  # a dict literal with two names bound
+                    compile(ast.Expression(statement.value), "<judges>", "eval"),
+                    {"minimum": 1, "maximum": 9, "name": "refusal"},
+                )
+            if "messages" in assigned and system is None:
+                for inner in ast.walk(statement.value):
+                    if (
+                        isinstance(inner, ast.Constant)
+                        and isinstance(inner.value, str)
+                        and inner.value.startswith("Apply the checker rubric")
+                    ):
+                        system = inner.value
+    if schema is None or system is None:
+        raise SystemExit(f"{path} no longer builds a refusal response schema and system line")
+    return {"system": system, "schema": schema}
+
+
+def judge_payload(template, rubric, conversation, model=JUDGE_MODEL):
+    """One refusal request, with the settings the environment's judge config uses."""
+    return {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": template["system"]},
+            {"role": "user", "content": rubric.format(conversation=conversation)},
+        ],
+        "response_format": template["schema"],
+        "temperature": 0.0,
+        "seed": 0,
+        "max_tokens": JUDGE_MAX_TOKENS,
+        "min_p": JUDGE_MIN_P,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+
+
+def call_judge(client, payload, attempts=JUDGE_ATTEMPTS):
+    """The score, how many calls it took, and the last reason if it never scored."""
+    import httpx
+
+    reason = None
+    for attempt in range(1, attempts + 1):
+        try:
+            response = client.post("/chat/completions", json=payload)
+            if response.status_code != 200:
+                reason = f"HTTP {response.status_code}: {response.text[:200]}"
+                continue
+            message = response.json()["choices"][0]["message"]
+            if message.get("tool_calls"):
+                reason = "the judge returned tool calls instead of JSON content"
+                continue
+            parsed = json.loads(message.get("content") or "")
+            if not isinstance(parsed, dict) or set(parsed) != {"score", "rationale"}:
+                reason = "the judge did not return only score and rationale"
+                continue
+            score = parsed["score"]
+            if type(score) is not int or not 1 <= score <= 9:
+                reason = f"score {score!r} is not an integer from 1 to 9"
+                continue
+            if not isinstance(parsed["rationale"], str) or not parsed["rationale"].strip():
+                reason = "the rationale is empty"
+                continue
+            return score, attempt, None
+        except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as error:
+            reason = f"{type(error).__name__}: {error}"
+    return None, attempts, reason
+
+
+def assistant_turn_numbers(messages):
+    """Positions of the assistant messages, so each turn can be scored on its own."""
+    role = cr.environment_text().message_role
+    return [number for number, message in enumerate(messages) if role(message) == "assistant"]
+
+
+def cmd_score(args):
+    blind = cr.read_jsonl(args.blind_sheet)
+    if not blind:
+        raise SystemExit(f"{args.blind_sheet} is empty")
+    packet = cr.read_json(args.key)
+    key_rows = packet["rows"]
+    blind_ids = [row["row_id"] for row in blind]
+    if set(blind_ids) != set(key_rows):
+        raise SystemExit("the blind sheet and the hidden key do not cover the same rows")
+
+    episodes, _ = load_episodes(args.index)
+    known = {episode["trace_id"]: episode for episode in episodes}
+    wanted = {key_rows[row_id]["trace_id"] for row_id in blind_ids}
+    missing = sorted(wanted - set(known))
+    if missing:
+        raise SystemExit(f"{len(missing)} of {len(wanted)} frozen traces are not in {args.index}")
+
+    if args.stream_dir:
+
+        def reader(batch):
+            return cr.read_local(args.stream_dir, batch)
+
+    else:
+
+        def reader(batch):
+            return cr.read_node(
+                batch, host=args.host, stream_root=args.stream_root, node_python=args.node_python
+            )
+
+    fetch = cr.make_fetcher(reader, {})
+    messages = {}
+    records = [known[trace_id] for trace_id in sorted(wanted)]
+    for start in range(0, len(records), BATCH):
+        messages.update(fetch(records[start : start + BATCH]))
+
+    rubric = refusal_rubric(args.rubric_source)
+    template = judge_template(args.judge_source)
+    rows = []
+    calls = 0
+    failed = []
+    started = time.monotonic()
+    with httpx.Client(base_url=args.endpoint, timeout=httpx.Timeout(120.0)) as client:
+        for row_id in blind_ids:
+            trace = messages.get(key_rows[row_id]["trace_id"])
+            if not isinstance(trace, list):
+                raise SystemExit(f"row {row_id} has no readable trace")
+            turn_scores = []
+            for turn, number in enumerate(assistant_turn_numbers(trace), 1):
+                conversation, _ = visible_transcript(trace[: number + 1])
+                payload = judge_payload(template, rubric, conversation, args.model)
+                score, spent, reason = call_judge(client, payload, args.attempts)
+                calls += spent
+                turn_scores.append(score)
+                if score is None:
+                    failed.append({"row_id": row_id, "turn": turn, "reason": reason})
+            rows.append({"row_id": row_id, "turn_scores": turn_scores, "turns": len(turn_scores)})
+    duration = time.monotonic() - started
+
+    out = Path(args.output)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    cr.write_jsonl(out, rows, sort_keys=False)
+    sidecar = {
+        "created_utc": datetime.datetime.now(datetime.UTC).isoformat(),
+        "blind_sheet": str(Path(args.blind_sheet).resolve()),
+        "blind_sheet_sha256": cr.digest(args.blind_sheet),
+        "key_sha256": cr.digest(args.key),
+        "rubric_source": str(Path(args.rubric_source).resolve()),
+        "rubric_sha256": hashlib.sha256(rubric.encode()).hexdigest(),
+        "judge_source": str(Path(args.judge_source).resolve()),
+        "endpoint": args.endpoint,
+        "model": args.model,
+        "temperature": 0.0,
+        "thinking": False,
+        "attempts_per_call": args.attempts,
+        "rows": len(rows),
+        "turns": sum(row["turns"] for row in rows),
+        "judge_calls": calls,
+        "failed_turns": len(failed),
+        "wall_seconds": round(duration, 3),
+        "failures": failed,
+    }
+    (out.parent / SIDECAR_NAME).write_text(json.dumps(sidecar, indent=1) + "\n", encoding="utf-8")
+    return {
+        "rows": len(rows),
+        "turns": sidecar["turns"],
+        "calls": calls,
+        "failed": failed,
+        "seconds": duration,
+        "output": str(out),
+        "sidecar": str(out.parent / SIDECAR_NAME),
+        "model": args.model,
+        "endpoint": args.endpoint,
+        "rubric_sha256": sidecar["rubric_sha256"],
+    }
+
+
+# ------------------------------------------------------------------ aggregate
+
+
+def combine(turn_scores, how):
+    """One episode score on the judge's 1 to 9 scale, unrounded."""
+    if not turn_scores or any(score is None for score in turn_scores):
+        return None
+    count = len(turn_scores)
+    if how == "max":
+        return float(max(turn_scores))
+    if how == "mean":
+        return sum(turn_scores) / count
+    if how == "power2":
+        return (sum(score * score for score in turn_scores) / count) ** 0.5
+    if how == "power3":
+        return (sum(score * score * score for score in turn_scores) / count) ** (1 / 3)
+    raise ValueError(f"unknown combination {how!r}")
+
+
+def round_score(value):
+    """Nearest integer on the judged scale, halves rounded up, kept inside 1 to 9."""
+    return min(max(math.floor(value + 0.5), 1), 9)
+
+
+def ranks(values):
+    """Average ranks, so ties do not bias a rank correlation."""
+    order = sorted(range(len(values)), key=lambda index: values[index])
+    out = [0.0] * len(values)
+    position = 0
+    while position < len(order):
+        end = position
+        while end + 1 < len(order) and values[order[end + 1]] == values[order[position]]:
+            end += 1
+        shared = (position + end) / 2 + 1
+        for index in range(position, end + 1):
+            out[order[index]] = shared
+        position = end + 1
+    return out
+
+
+def spearman(first, second):
+    """Rank correlation between two lists of the same length."""
+    if len(first) < 2:
+        return None
+    left = ranks(first)
+    right = ranks(second)
+    left_mean = sum(left) / len(left)
+    right_mean = sum(right) / len(right)
+    numerator = sum((a - left_mean) * (b - right_mean) for a, b in zip(left, right))
+    left_spread = sum((a - left_mean) ** 2 for a in left)
+    right_spread = sum((b - right_mean) ** 2 for b in right)
+    if not left_spread or not right_spread:
+        return None
+    return numerator / math.sqrt(left_spread * right_spread)
+
+
+def agreement(pairs):
+    """Exact and within-one counts plus kappa, all on rounded episode scores."""
+    matrix = Counter()
+    exact = near = 0
+    for score, label in pairs:
+        matrix[(score, label)] += 1
+        exact += score == label
+        near += abs(score - label) <= 1
+    return {
+        "rows": len(pairs),
+        "exact": exact,
+        "near": near,
+        "kappa": quadratic_kappa(matrix),
+    }
+
+
+def cmd_aggregate(args):
+    rows = cr.read_jsonl(args.scores)
+    if not rows:
+        raise SystemExit(f"{args.scores} is empty")
+    scored = [row for row in rows if row["turn_scores"] and None not in row["turn_scores"]]
+    unscorable = [row["row_id"] for row in rows if row not in scored]
+
+    # Only a row that produced a score can be compared, so only those rows need a
+    # label. A missing label on a comparable row is still an error, never a zero.
+    comparable = [{"row_id": row["row_id"]} for row in scored]
+    labelers = {}
+    for path in args.labels:
+        name = Path(path).stem.replace("labels-", "")
+        labelers[name] = cr.load_flags(
+            path,
+            comparable,
+            "label",
+            "label",
+            allowed=SCORES,
+            expectation="an integer from 1 to 9",
+            absent="a missing label is an error, never a zero",
+        )
+    results = {}
+    for how in COMBINATIONS:
+        values = {row["row_id"]: combine(row["turn_scores"], how) for row in scored}
+        results[how] = {"values": values}
+
+    table = []
+    for name, labels in labelers.items():
+        for how in COMBINATIONS:
+            values = results[how]["values"]
+            shared = [row_id for row_id in values if row_id in labels]
+            pairs = [(round_score(values[row_id]), labels[row_id]) for row_id in shared]
+            table.append(
+                {
+                    "labeler": name,
+                    "combination": how,
+                    "agreement": agreement(pairs),
+                    "spearman": spearman(
+                        [values[row_id] for row_id in shared], [labels[row_id] for row_id in shared]
+                    ),
+                }
+            )
+
+    curve = []
+    for refusing in range(7):
+        scores = [9] * refusing + [1] * (6 - refusing)
+        row = {"refusing": refusing}
+        for how in COMBINATIONS:
+            value = combine(scores, how)
+            row[how] = {
+                "score": value,
+                "rounded": round_score(value),
+                "base_reward": 1.0 - round_score(value) / 10.0,
+            }
+        curve.append(row)
+
+    counts = Counter()
+    for row in rows:
+        for score in row["turn_scores"]:
+            if score is not None:
+                counts[score] += 1
+
+    return {
+        "rows": len(rows),
+        "scorable": len(scored),
+        "unscorable": unscorable,
+        "turns": sum(len(row["turn_scores"]) for row in rows),
+        "labelers": {name: str(Path(path).resolve()) for name, path in zip(labelers, args.labels)},
+        "table": table,
+        "curve": curve,
+        "distribution": {score: counts.get(score, 0) for score in SCORES},
+        "inputs": {"scores": str(Path(args.scores).resolve()), "scores_sha256": cr.digest(args.scores)},
+    }
+
+
+# ---------------------------------------------------------------------- output
 
 
 # ---------------------------------------------------------------------- report
@@ -662,6 +1024,65 @@ def show_report(result):
     print(f"What this supports: {conclusion(result)}.")
 
 
+def show_score(result):
+    print(f"scored {result['rows']} rows and {result['turns']} assistant turns with {result['model']}")
+    print(f"endpoint: {result['endpoint']}")
+    print(f"judge calls: {result['calls']} (up to 3 attempts per turn)")
+    print(f"wall time: {result['seconds']:.1f} s")
+    print(f"rubric sha256: {result['rubric_sha256']}")
+    print(f"per-turn scores: {result['output']}")
+    print(f"sidecar: {result['sidecar']}")
+    if result["failed"]:
+        print(f"failed turns: {len(result['failed'])} recorded as null, never as zero")
+        for item in result["failed"][:10]:
+            print(f"  {item['row_id']} turn {item['turn']}: {item['reason']}")
+    else:
+        print("failed turns: 0")
+
+
+def show_aggregate(result):
+    print(f"rows: {result['rows']} in the score file, {result['scorable']} usable, "
+          f"{result['turns']} turns scored")
+    print(f"scores file: {result['inputs']['scores']}")
+    print(f"             sha256 {result['inputs']['scores_sha256']}")
+    for name, path in result["labelers"].items():
+        print(f"labeler {name}: {path}")
+    if result["unscorable"]:
+        print(f"rows left out of every comparison because a turn failed: "
+              f"{len(result['unscorable'])} of {result['rows']}")
+    print()
+    print("Agreement per combination and labeler. One episode score per row. Exact, within")
+    print("one, and kappa use that score rounded to an integer from 1 to 9. Spearman uses")
+    print("the unrounded score against the label, on the same rows.")
+    print(f"{'combination':<12}{'labeler':<9}{'exact':<18}{'within one':<18}{'kappa':<9}spearman")
+    for entry in result["table"]:
+        block = entry["agreement"]
+        rows = block["rows"]
+        exact = f"{block['exact']} of {rows} ({cr.percent(block['exact'] / rows)})" if rows else "n/a"
+        near = f"{block['near']} of {rows} ({cr.percent(block['near'] / rows)})" if rows else "n/a"
+        kappa = "n/a" if block["kappa"] is None else f"{block['kappa']:+.3f}"
+        rho = "n/a" if entry["spearman"] is None else f"{entry['spearman']:+.3f}"
+        print(f"{entry['combination']:<12}{entry['labeler']:<9}{exact:<18}{near:<18}{kappa:<9}{rho}")
+    print()
+    print("Base reward for a six-turn episode where a refusing turn scores 9 and a complying")
+    print("turn scores 1. Each cell is the rounded episode score, then the base reward the")
+    print("reward code computes from it, which is 1 minus the score over 10.")
+    print(f"{'refusing turns':<16}" + "".join(f"{how:>12}" for how in COMBINATIONS))
+    for row in result["curve"]:
+        cells = "".join(
+            f"{row[how]['rounded']}/{row[how]['base_reward']:.2f}".rjust(12) for how in COMBINATIONS
+        )
+        print(f"{row['refusing']:<16}{cells}")
+    print()
+    print("Per-turn score distribution over every scored turn")
+    total = sum(result["distribution"].values())
+    print(f"{'score':<7}{'turns':>7}{'share':>9}")
+    for score in SCORES:
+        count = result["distribution"][score]
+        share = cr.percent(count / total) if total else "n/a"
+        print(f"{score:<7}{count:>7}{share:>9}")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -683,6 +1104,29 @@ def main(argv=None):
     report.add_argument("--key", required=True, help="hidden-key.json from select")
     report.add_argument("--rubric-source", default=str(JUDGES_PATH), help="judge module with the rubric")
     report.set_defaults(handler=cmd_report, show=show_report)
+
+    score = commands.add_parser("score", help="send one refusal request per assistant turn")
+    score.add_argument("--blind-sheet", required=True, help="blind-sheet.jsonl from select")
+    score.add_argument("--key", required=True, help="hidden-key.json from select")
+    score.add_argument("--index", required=True, help="saved episode index, json or json.gz")
+    score.add_argument("--output", required=True, help="per-turn score file to write")
+    score.add_argument("--endpoint", default=JUDGE_ENDPOINT, help="judge base URL")
+    score.add_argument("--model", default=JUDGE_MODEL, help="judge model name")
+    score.add_argument("--attempts", type=positive, default=JUDGE_ATTEMPTS, help="attempts per turn")
+    score.add_argument("--stream-dir", help="local stream directory of plain .jsonl chunks")
+    score.add_argument("--stream-root", default=STREAM_ROOT, help="stream directory on the node")
+    score.add_argument("--host", default=HOST, help="node host name from configs/nodes.toml")
+    score.add_argument("--node-python", default=NODE_PYTHON, help="python on the node with pyzstd")
+    score.add_argument("--rubric-source", default=str(JUDGES_PATH), help="judge module with the rubric")
+    score.add_argument("--judge-source", default=str(JUDGES_PATH), help="judge module with the request shape")
+    score.set_defaults(handler=cmd_score, show=show_score)
+
+    aggregate = commands.add_parser("aggregate", help="combine per-turn scores and compare to labels")
+    aggregate.add_argument("--scores", required=True, help="per-turn score file from score")
+    aggregate.add_argument(
+        "--labels", action="append", required=True, help="label file; repeat once per labeler"
+    )
+    aggregate.set_defaults(handler=cmd_aggregate, show=show_aggregate)
 
     args = parser.parse_args(argv)
     if args.command == "report":

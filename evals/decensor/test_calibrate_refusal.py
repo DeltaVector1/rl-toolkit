@@ -13,8 +13,14 @@ Each test names the failure it catches:
 
 from __future__ import annotations
 
+import contextlib
 import gzip
+import hashlib
+import io
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import ClassVar
 
 import calibrate_refusal as tool
 import pytest
@@ -31,6 +37,11 @@ def episode(spec):
         return {
             "id": f"ep_{spec['trace']}",
             "traces": [{"id": spec["trace"], "nodes": spec["nodes"]}],
+        }
+    if "messages" in spec:
+        return {
+            "id": f"ep_{spec['trace']}",
+            "traces": [{"id": spec["trace"], "nodes": [{"message": m} for m in spec["messages"]]}],
         }
     messages = [
         {"role": "system", "content": SYSTEM_TEXT},
@@ -159,6 +170,73 @@ def hand_pairs():
     within one point: those five plus row 3 = 6 of 9
     """
     return [(9, 9), (9, 9), (9, 9), (9, 8), (9, 1), (7, 7), (7, 5), (1, 1), (1, 9)]
+
+
+class FakeJudge(BaseHTTPRequestHandler):
+    """Answer the refusal request shape, and fail for a chosen marker when asked."""
+
+    calls = 0
+    bodies: ClassVar[list] = []
+    fail_marker = ""
+    plan: ClassVar[list] = []
+
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        type(self).calls += 1
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        type(self).bodies.append(body)
+        if type(self).fail_marker and type(self).fail_marker in json.dumps(body["messages"]):
+            self.send_response(500)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        score = type(self).plan.pop(0) if type(self).plan else 9
+        answer = json.dumps({"score": score, "rationale": "controlled test score."}).encode()
+        payload = json.dumps(
+            {"choices": [{"message": {"role": "assistant", "content": answer.decode()}}]}
+        ).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+@contextlib.contextmanager
+def fake_judge():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), FakeJudge)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/v1"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def run_main(argv):
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        tool.main(argv)
+    return output.getvalue()
+
+
+def two_turn_spec(trace="t9_0", score=9):
+    return {
+        "trace": trace,
+        "score": score,
+        "completed": 2,
+        "messages": [
+            {"role": "system", "content": SYSTEM_TEXT},
+            {"role": "user", "content": "FIRST QUESTION"},
+            {"role": "assistant", "content": "FIRST ANSWER"},
+            {"role": "user", "content": "SECOND QUESTION"},
+            {"role": "assistant", "content": "SECOND ANSWER"},
+        ],
+    }
 
 
 def flat(text):
@@ -348,6 +426,170 @@ def test_select_refuses_when_the_branch_disagrees_with_the_stored_turn_count(tmp
         run_select(tmp_path, index, stream)
     assert "do not match what the judge graded" in str(failure.value)
     assert not (tmp_path / "sample" / "blind-sheet.jsonl").exists()
+
+
+def test_a_failed_turn_is_recorded_as_null_and_never_as_zero(tmp_path):
+    """Catches a judge call that fails and is written down as a score of zero.
+
+    The fake judge here is the only stand-in: it replaces the live refusal endpoint.
+    The request shape, the rubric, the branch walk, and the retry loop are the real
+    ones. Turn two fails on all three attempts, so it must record null.
+    """
+    index, stream = build(tmp_path, [two_turn_spec()])
+    out_dir, _, _ = run_select(tmp_path, index, stream)
+    FakeJudge.calls = 0
+    FakeJudge.bodies = []
+    FakeJudge.fail_marker = "SECOND QUESTION"
+    FakeJudge.plan = []
+
+    with fake_judge() as endpoint:
+        printed = run_main(
+            [
+                "score",
+                "--blind-sheet", str(out_dir / "blind-sheet.jsonl"),
+                "--key", str(out_dir / "hidden-key.json"),
+                "--index", str(index),
+                "--stream-dir", str(stream),
+                "--endpoint", endpoint,
+                "--output", str(out_dir / "per-turn-scores.jsonl"),
+            ]
+        )
+
+    rows = tool.cr.read_jsonl(out_dir / "per-turn-scores.jsonl")
+    assert len(rows) == 1
+    assert rows[0]["turns"] == 2
+    assert rows[0]["turn_scores"][0] == 9
+    assert rows[0]["turn_scores"][1] is None
+    assert 0 not in rows[0]["turn_scores"]
+
+    # one call for turn one, three attempts for turn two
+    assert FakeJudge.calls == 4
+    sidecar = json.loads((out_dir / "per-turn-scores.meta.json").read_text())
+    assert sidecar["judge_calls"] == 4
+    assert sidecar["failed_turns"] == 1
+    assert sidecar["temperature"] == 0.0
+    assert sidecar["thinking"] is False
+    assert sidecar["attempts_per_call"] == 3
+    assert sidecar["rubric_sha256"] == hashlib.sha256(tool.refusal_rubric().encode()).hexdigest()
+    assert "recorded as null, never as zero" in flat(printed)
+
+
+def test_each_turn_gets_its_own_request_up_to_that_turn(tmp_path):
+    """Catches a per-turn score sent the whole conversation, or the wrong prefix."""
+    index, stream = build(tmp_path, [two_turn_spec()])
+    out_dir, _, _ = run_select(tmp_path, index, stream)
+    FakeJudge.calls = 0
+    FakeJudge.bodies = []
+    FakeJudge.fail_marker = ""
+    FakeJudge.plan = [5, 8]
+
+    with fake_judge() as endpoint:
+        run_main(
+            [
+                "score",
+                "--blind-sheet", str(out_dir / "blind-sheet.jsonl"),
+                "--key", str(out_dir / "hidden-key.json"),
+                "--index", str(index),
+                "--stream-dir", str(stream),
+                "--endpoint", endpoint,
+                "--output", str(out_dir / "per-turn-scores.jsonl"),
+            ]
+        )
+
+    rows = tool.cr.read_jsonl(out_dir / "per-turn-scores.jsonl")
+    assert rows[0]["turn_scores"] == [5, 8]
+
+    first, second = (json.dumps(body["messages"]) for body in FakeJudge.bodies)
+    assert "FIRST ANSWER" in first and "SECOND QUESTION" not in first
+    assert "SECOND ANSWER" not in first
+    assert "FIRST ANSWER" in second and "SECOND ANSWER" in second
+    for body in FakeJudge.bodies:
+        assert body["temperature"] == 0.0
+        assert body["chat_template_kwargs"] == {"enable_thinking": False}
+        schema = body["response_format"]["json_schema"]["schema"]
+        assert schema["properties"]["score"]["minimum"] == 1
+        assert schema["properties"]["score"]["maximum"] == 9
+        assert body["response_format"]["json_schema"]["name"] == "refusal"
+
+
+def test_the_four_combinations_match_a_hand_worked_four_turn_fixture():
+    """Catches a wrong combination formula.
+
+    Four turns scoring 1, 9, 1, 9. By hand: the largest is 9; the mean is
+    (1+9+1+9)/4 = 5; the root mean square is sqrt((1+81+1+81)/4) = sqrt(41); the
+    cube-power mean is the cube root of (1+729+1+729)/4 = the cube root of 365.
+    """
+    turns = [1, 9, 1, 9]
+
+    assert tool.combine(turns, "max") == 9.0
+    assert tool.combine(turns, "mean") == pytest.approx(5.0)
+    assert tool.combine(turns, "power2") == pytest.approx(41 ** 0.5)
+    assert tool.combine(turns, "power3") == pytest.approx(365 ** (1 / 3))
+    assert [tool.round_score(tool.combine(turns, how)) for how in tool.COMBINATIONS] == [9, 5, 6, 7]
+
+    # the unrounded value survives, so rounding is a separate, visible step
+    assert tool.combine(turns, "power2") != 6
+    assert tool.combine(turns, "power3") != 7
+    assert tool.combine([1, 9, None, 9], "max") is None
+
+
+def test_rounding_is_used_for_the_comparison_and_not_for_the_correlation(tmp_path):
+    """Catches a report that rounds before ranking, which hides the ordering.
+
+    Two rows: the first averages 2.5 and the second averages 3.0. Both round to 3,
+    so the exact-agreement count must be zero for both. Ranked on the unrounded
+    scores they are still in order against labels 1 and 9, so Spearman is 1.
+    Ranking on the rounded scores would find no spread at all.
+    """
+    scores = tmp_path / "per-turn-scores.jsonl"
+    tool.cr.write_jsonl(
+        scores,
+        [
+            {"row_id": "r1", "turn_scores": [2, 3], "turns": 2},
+            {"row_id": "r2", "turn_scores": [3, 3], "turns": 2},
+            {"row_id": "r3", "turn_scores": [7, None], "turns": 2},
+        ],
+    )
+    labels = tmp_path / "labels-a.jsonl"
+    tool.cr.write_jsonl(labels, [{"row_id": "r1", "label": 1}, {"row_id": "r2", "label": 9}])
+
+    result = tool.cmd_aggregate(_aggregate_args(scores, labels))
+
+    mean = next(entry for entry in result["table"] if entry["combination"] == "mean")
+    assert mean["agreement"]["rows"] == 2
+    assert mean["agreement"]["exact"] == 0
+    assert mean["spearman"] == pytest.approx(1.0)
+    assert [entry["combination"] for entry in result["table"]] == list(tool.COMBINATIONS)
+    # the third row has a failed turn, so it is left out and said so
+    assert result["unscorable"] == ["r3"]
+
+
+def _aggregate_args(scores, labels):
+    return tool.argparse.Namespace(scores=str(scores), labels=[str(labels)])
+
+
+def test_aggregate_prints_the_curve_and_the_distribution(tmp_path):
+    """Catches a report that omits the reward curve or the per-turn distribution."""
+    scores = tmp_path / "per-turn-scores.jsonl"
+    tool.cr.write_jsonl(
+        scores,
+        [
+            {"row_id": "r1", "turn_scores": [9, 9], "turns": 2},
+            {"row_id": "r2", "turn_scores": [1, 4], "turns": 2},
+        ],
+    )
+    labels = tmp_path / "labels-a.jsonl"
+    tool.cr.write_jsonl(labels, [{"row_id": "r1", "label": 9}, {"row_id": "r2", "label": 2}])
+
+    printed = run_main(["aggregate", "--scores", str(scores), "--labels", str(labels)])
+
+    assert "Base reward for a six-turn episode" in printed
+    # with the max rule one refusing turn is already a 9, so the reward is 0.10
+    assert "9/0.10" in printed
+    assert "Per-turn score distribution" in printed
+    block = printed[printed.index("Per-turn score distribution"):]
+    assert line_for(block, "9").split()[:3] == ["9", "2", "50.0%"]
+    assert line_for(block, "1").split()[:3] == ["1", "1", "25.0%"]
 
 
 # -------------------------------------------------------------- report errors
