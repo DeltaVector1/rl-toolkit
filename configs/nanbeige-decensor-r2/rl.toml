@@ -45,7 +45,9 @@ target_modules = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj"
 
 [trainer.optim]
 type = "adamw"
-lr = 1e-5
+# Run 1: median optim/grad_norm was 0.00767 against a 1.0 clip, and no update in 85
+# came within half the clip. The step size was the limit, not stability.
+lr = 3e-5
 weight_decay = 0.0
 max_norm = 1.0
 
@@ -91,6 +93,9 @@ env.assistant.runtime.type = "subprocess"
 env.assistant.max_turns = 6
 env.assistant.max_output_tokens = 32768
 env.assistant.max_total_tokens = 65536
+# Run 1: 55.7% of rollouts missed the word band; those above it averaged
+# word_multiplier 0.298 against 0.937 inside the band.
+env.taskset.task.word_count_tolerance_percent = 0.90
 
 [orchestrator.train.source.env.taskset.task.judge]
 base_url = "http://103.175.197.21:30005/v1"
