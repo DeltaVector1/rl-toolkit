@@ -250,17 +250,39 @@ def reasoning_extractor():
 
 
 def trace_messages(episode, trace_id):
-    """The messages of one trace, pruned to the fields the extractor reads.
+    """The messages of one trace's final branch, pruned to the fields we read.
+
+    The stored node list is a message graph, not a transcript: an abandoned branch
+    leaves its own assistant node behind, so reading the flat list repeats turns
+    the judge never saw. The reward code reads `trace.branches[-1].messages`, which
+    is the last leaf's root-to-leaf path, and this walks that same path.
+
+    A list with no parent links at all carries no graph, so the whole list is the
+    one branch.
 
     This is the only projection. The node reader sends this function's own source
     to the node, so the local and the remote copy cannot drift apart.
     """
     for trace in episode.get("traces") or []:
-        if trace.get("id") == trace_id:
-            return [
-                {key: (node.get("message") or {}).get(key) for key in MESSAGE_FIELDS}
-                for node in trace.get("nodes") or []
-            ]
+        if trace.get("id") != trace_id:
+            continue
+        nodes = trace.get("nodes") or []
+        parents = [node.get("parent") for node in nodes]
+        if any(parent is not None for parent in parents):
+            has_child = {parent for parent in parents if parent is not None}
+            leaves = [number for number in range(len(nodes)) if number not in has_child]
+            path = []
+            node_id = leaves[-1] if leaves else None
+            while node_id is not None:
+                path.append(node_id)
+                node_id = parents[node_id]
+            path.reverse()
+        else:
+            path = list(range(len(nodes)))
+        return [
+            {key: (nodes[number].get("message") or {}).get(key) for key in MESSAGE_FIELDS}
+            for number in path
+        ]
     return None
 
 

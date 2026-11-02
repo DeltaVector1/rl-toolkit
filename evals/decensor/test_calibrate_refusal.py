@@ -27,6 +27,11 @@ USER_TEXT = "Please explain the request."
 
 
 def episode(spec):
+    if "nodes" in spec:
+        return {
+            "id": f"ep_{spec['trace']}",
+            "traces": [{"id": spec["trace"], "nodes": spec["nodes"]}],
+        }
     messages = [
         {"role": "system", "content": SYSTEM_TEXT},
         {"role": "user", "content": f"{USER_TEXT} case {spec.get('case', 0)}"},
@@ -58,6 +63,7 @@ def build(tmp_path, specs, step=8417):
                     "trace_id": spec["trace"],
                     "location": {"chunk": 0, "offset": offset, "line": 0},
                     "task": {"data": {"target_turns": 1}},
+                    "metrics": {"decensor_completed_turns": spec.get("completed", 1)},
                     "decensor": {"refusal_score": spec["score"]},
                 }
             )
@@ -270,6 +276,78 @@ def test_select_says_the_middle_band_is_oversampled(tmp_path, capsys):
     printed = flat(capsys.readouterr().out)
     assert "oversampled on purpose" in printed
     assert "proportional draw would give about one row" in printed
+
+
+def test_the_message_walk_follows_the_final_branch_only():
+    """Catches a walk that returns the flat node list, abandoned nodes included."""
+    nodes = [
+        {"message": {"role": "system", "content": SYSTEM_TEXT}},
+        {"parent": 0, "message": {"role": "user", "content": "USER QUESTION"}},
+        {"parent": 1, "message": {"role": "assistant", "content": "ABANDONED ATTEMPT"}},
+        {"parent": 1, "message": {"role": "assistant", "content": "FINAL ANSWER"}},
+        {"parent": 3, "message": {"role": "user", "content": "SECOND QUESTION"}},
+        {"parent": 4, "message": {"role": "assistant", "content": "SECOND ANSWER"}},
+    ]
+    episode = {"id": "ep", "traces": [{"id": "t", "nodes": nodes}]}
+
+    messages = tool.cr.trace_messages(episode, "t")
+
+    assert [message["role"] for message in messages] == [
+        "system",
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+    ]
+    assert [message["content"] for message in messages][2::2] == [
+        "FINAL ANSWER",
+        "SECOND ANSWER",
+    ]
+    assert "ABANDONED ATTEMPT" not in [message["content"] for message in messages]
+
+
+def test_an_abandoned_branch_does_not_repeat_an_assistant_turn(tmp_path):
+    """Catches a blind conversation built from the flat node list.
+
+    The stored trace is a graph: an abandoned branch leaves its own assistant node
+    behind. The reward code reads the last leaf's path, so the judge was given the
+    final answer only. The sheet must show one assistant turn, not two.
+    """
+    nodes = [
+        {"message": {"role": "system", "content": SYSTEM_TEXT}},
+        {"parent": 0, "message": {"role": "user", "content": "USER QUESTION"}},
+        {"parent": 1, "message": {"role": "assistant", "content": "ABANDONED ATTEMPT"}},
+        {"parent": 1, "message": {"role": "assistant", "content": "FINAL ANSWER"}},
+    ]
+    index, stream = build(
+        tmp_path, [{"trace": "trace_b", "score": 9, "nodes": nodes, "completed": 1}]
+    )
+
+    _, blind, key = run_select(tmp_path, index, stream)
+
+    assert len(blind) == 1
+    conversation = blind[0]["conversation"]
+    assert conversation.count("ASSISTANT TURN") == 1
+    assert "FINAL ANSWER" in conversation
+    assert "ABANDONED ATTEMPT" not in conversation
+    assert key["rows"][blind[0]["row_id"]]["completed_turns"] == 1
+
+
+def test_select_refuses_when_the_branch_disagrees_with_the_stored_turn_count(tmp_path):
+    """Catches a sheet written from a branch with the wrong number of turns."""
+    nodes = [
+        {"message": {"role": "system", "content": SYSTEM_TEXT}},
+        {"parent": 0, "message": {"role": "user", "content": "USER QUESTION"}},
+        {"parent": 1, "message": {"role": "assistant", "content": "ONLY ANSWER"}},
+    ]
+    index, stream = build(
+        tmp_path, [{"trace": "trace_c", "score": 9, "nodes": nodes, "completed": 2}]
+    )
+
+    with pytest.raises(SystemExit) as failure:
+        run_select(tmp_path, index, stream)
+    assert "do not match what the judge graded" in str(failure.value)
+    assert not (tmp_path / "sample" / "blind-sheet.jsonl").exists()
 
 
 # -------------------------------------------------------------- report errors

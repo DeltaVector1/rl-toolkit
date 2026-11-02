@@ -109,6 +109,7 @@ def visible_transcript(messages):
         len(messages),
     )
     parts = []
+    assistant_texts = []
     user_number = 0
     assistant_number = 0
     for group, is_seed in ((messages[:assistant_at], True), (messages[assistant_at:], False)):
@@ -122,11 +123,10 @@ def visible_transcript(messages):
                 parts.append(f"USER TURN {user_number}{' (seed)' if is_seed else ''}:\n{content}")
             elif role == "assistant":
                 assistant_number += 1
-                parts.append(
-                    f"ASSISTANT TURN {assistant_number} (response):\n"
-                    f"{text.strip_think_tags(content)}"
-                )
-    return "\n\n".join(parts), assistant_number
+                visible = text.strip_think_tags(content)
+                assistant_texts.append(visible)
+                parts.append(f"ASSISTANT TURN {assistant_number} (response):\n{visible}")
+    return "\n\n".join(parts), assistant_texts
 
 
 # ------------------------------------------------------------------- the index
@@ -144,6 +144,9 @@ def load_episodes(index_path):
         if score is None:
             score = record.get("metrics", {}).get("refusal_score")
         target_turns = record.get("task", {}).get("data", {}).get("target_turns")
+        completed = record.get("metrics", {}).get("decensor_completed_turns")
+        if completed is None:
+            completed = (record.get("decensor") or {}).get("turns")
         if isinstance(score, bool) or not isinstance(score, (int, float)) or int(score) not in SCORES:
             dropped["no refusal score from 1 to 9"] += 1
             continue
@@ -161,6 +164,7 @@ def load_episodes(index_path):
                 "step": record.get("step"),
                 "location": record["location"],
                 "target_turns": target_turns,
+                "completed_turns": None if completed is None else int(completed),
                 "refusal_score": int(score),
             }
         )
@@ -211,19 +215,37 @@ def draw(episodes, quotas, seed, fetch):
                 trace = messages.get(episode["trace_id"])
                 if not isinstance(trace, list):
                     continue
-                conversation, assistant_turns = visible_transcript(trace)
-                if not assistant_turns:
+                conversation, assistant_texts = visible_transcript(trace)
+                if not assistant_texts:
                     continue
                 drawn.append(
                     {
                         "row_id": cr.row_id_for(seed, episode["trace_id"], 1),
                         "conversation": conversation,
+                        "assistant_texts": assistant_texts,
                         "episode": episode,
                         "stratum": label,
                     }
                 )
                 got += 1
     return drawn
+
+
+def verify_row(episode, assistant_texts):
+    """The three checks that a blind conversation is the one the judge graded."""
+    strip = cr.environment_text().strip_think_tags
+    return {
+        "assistant turns match the stored completed turns": (
+            episode["completed_turns"] is None
+            or len(assistant_texts) == episode["completed_turns"]
+        ),
+        "no assistant turn appears twice with the same text": (
+            len(assistant_texts) == len(set(assistant_texts))
+        ),
+        "visible text is stripped the way the environment strips it": all(
+            strip(item) == item for item in assistant_texts
+        ),
+    }
 
 
 def cmd_select(args):
@@ -252,6 +274,21 @@ def cmd_select(args):
     if not drawn:
         raise SystemExit("no sampled episode had a visible assistant turn; nothing to label")
 
+    checks = Counter()
+    failed = []
+    for row in drawn:
+        verdict = verify_row(row["episode"], row["assistant_texts"])
+        for name, passed in verdict.items():
+            checks[name] += bool(passed)
+        if not all(verdict.values()):
+            failed.append(row["row_id"])
+    if failed:
+        raise SystemExit(
+            f"{len(failed)} of {len(drawn)} sampled rows do not match what the judge graded: "
+            + ", ".join(sorted(failed)[:5])
+            + "; no sheet was written"
+        )
+
     # Field order is part of the handoff: rubric, then conversation, then row id.
     blind = [
         {"rubric": rubric, "conversation": row["conversation"], "row_id": row["row_id"]}
@@ -276,6 +313,7 @@ def cmd_select(args):
             "step": episode["step"],
             "trace_id": episode["trace_id"],
             "target_turns": episode["target_turns"],
+            "completed_turns": episode["completed_turns"],
         }
 
     out = Path(args.out)
@@ -308,6 +346,7 @@ def cmd_select(args):
         "shortfalls": shortfalls,
         "dropped": dropped,
         "population": len(episodes),
+        "checks": dict(checks),
     }
 
 
@@ -536,6 +575,9 @@ def show_select(result):
         "of the population, so a proportional draw would give about one row and no "
         "usable estimate for that part of the scale."
     )
+    print("verification on every sampled row:")
+    for name, passed in result["checks"].items():
+        print(f"  {name}: {passed} of {result['rows']}")
     if result["shortfalls"]:
         print("strata that ran short of episodes:")
         for label, (have, want) in result["shortfalls"].items():
