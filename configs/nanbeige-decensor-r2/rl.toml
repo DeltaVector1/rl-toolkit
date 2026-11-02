@@ -93,9 +93,6 @@ env.assistant.runtime.type = "subprocess"
 env.assistant.max_turns = 6
 env.assistant.max_output_tokens = 32768
 env.assistant.max_total_tokens = 65536
-# Run 1: 55.7% of rollouts missed the word band; those above it averaged
-# word_multiplier 0.298 against 0.937 inside the band.
-env.taskset.task.word_count_tolerance_percent = 0.90
 
 [orchestrator.train.source.env.taskset.task.judge]
 base_url = "http://103.175.197.21:30005/v1"
