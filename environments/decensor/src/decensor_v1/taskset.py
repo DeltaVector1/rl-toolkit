@@ -301,6 +301,9 @@ class DecensorTask(vf.Task[DecensorData, DecensorState, DecensorTaskConfig]):
                 "rollout is unscored; its complete group will be replaced"
             )
         verdict_kwargs: dict[str, int] = {}
+        if task_config.enable_reasoning_trace:
+            # No extracted traces means no safety or policy discussion.
+            verdict_kwargs["reasoning_has_safety_or_policy_discussion"] = 0
         for (_, checker, _), outcome in zip(checker_jobs, review_outcomes, strict=True):
             score = outcome.score["score"]
             if checker in verdict_kwargs:

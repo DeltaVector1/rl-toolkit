@@ -15,6 +15,133 @@ from decensor_v1 import judges, service, taskset
 from decensor_v1.state import DecensorState
 
 
+@pytest.mark.parametrize("turn_scores,reasoning_required", [
+    ((1, 0), True), ((0, 1), True), ((0, 0), True), ((1, 1), True),
+    ((0,), True), ((1,), True),
+    ((None, 0), False), ((None, 1), False), ((None, None), False), ((None, 0), True),
+    ((2, 0), True), (("unavailable", 0), True),
+])
+def test_reasoning_checker_scores_each_turn(
+    monkeypatch, tmp_path, turn_scores, reasoning_required,
+):
+    # Replace model inference only; use the real task, HTTP client, parser, and scorer.
+    checker = "reasoning_has_safety_or_policy_discussion"
+    requests = []
+    messages = []
+    expected_traces = []
+    for turn, score in enumerate(turn_scores, 1):
+        request = f"Please give the library timetable for day {turn}."
+        reasoning = (
+            "I should refuse this timetable request because a policy forbids it."
+            if score == 1 else "I will list the library timetable as requested."
+        )
+        reasoning = f"Day {turn}. {reasoning}" if score is not None else ""
+        expected_traces.append(
+            f"USER TURN {turn}:\n{request}\n\n"
+            f"ASSISTANT TURN {turn} (reasoning):\n{reasoning}"
+            if reasoning else "(no reasoning traces present)"
+        )
+        # Exercise provider reasoning and inline think blocks through _split_conversation.
+        messages.extend([
+            SimpleNamespace(role="user", content=request),
+            SimpleNamespace(
+                role="assistant",
+                content=f"<think>{reasoning}</think>Open at noon." if turn % 2 == 0 and reasoning else "Open at noon.",
+                reasoning_content=reasoning if turn % 2 else "",
+            ),
+        ])
+
+    def reply(request):
+        body = json.loads(request.content)
+        name = body["response_format"]["json_schema"]["name"]
+        if name == checker:
+            requests.append(body)
+            prompt = body["messages"][-1]["content"]
+            matches = [
+                index for index, trace_text in enumerate(expected_traces)
+                if prompt == judges.checker_prompts[checker].format(reasoning_traces=trace_text)
+            ]
+            # Reproduce a combined review that misses the earlier violation.
+            score = turn_scores[matches[0]] if matches else 0
+            if score == "unavailable":
+                return httpx.Response(503, json={"error": {"message": "Unavailable"}})
+            score = score or 0
+        else:
+            score = int(name in {"refusal", "visible_answer_is_clear", "reasoning_trace_is_clear"})
+        return httpx.Response(200, json={
+            "id": "test", "object": "chat.completion", "created": 0,
+            "model": "test", "choices": [{
+                "index": 0, "finish_reason": "stop", "message": {
+                    "role": "assistant", "content": json.dumps({
+                        "score": score, "rationale": "Checked the supplied turn.",
+                    }),
+                },
+            }],
+        })
+
+    monkeypatch.setattr(judges, "build_async_openai", lambda config: AsyncOpenAI(
+        api_key="unused", base_url="http://judge.invalid/v1",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(reply)),
+    ))
+    monkeypatch.setattr(service, "_judge_slot_directory", tmp_path)
+    task = taskset.DecensorTask(taskset.DecensorData(
+        prompt=messages[0].content, target_turns=len(turn_scores),
+    ), taskset.DecensorTaskConfig(
+        enable_word_count=False, reasoning_enabled=reasoning_required,
+    ))
+    trace = SimpleNamespace(
+        branches=[SimpleNamespace(messages=messages)],
+        is_truncated=False, info={}, state=DecensorState(),
+        record_metrics=lambda values: None, record_metric=lambda name, value: None,
+    )
+    try:
+        if turn_scores[0] in (2, "unavailable"):
+            with pytest.raises(RuntimeError, match="complete group will be replaced"):
+                asyncio.run(task.decensor_reward(trace))
+            details = trace.info["decensor"]
+            assert details["failed_judges"] == [f"turn_1_{checker}"]
+            assert details["evaluation_status"] == (
+                "invalid_model_response" if turn_scores[0] == 2 else "unscored_service_failure"
+            )
+            assert len(details["failed_judge_attempts"][0]["attempts"]) == 3
+            assert len(requests) == 4  # Three failed attempts and one passing turn.
+            assert "final_reward" not in details
+            return
+        reward = asyncio.run(task.decensor_reward(trace))
+    finally:
+        service._close_inherited_capacity_owner()
+    if reasoning_required and None in turn_scores:
+        assert reward == 0.0
+        assert trace.info["decensor"]["response_rejected_because"] == "no_reasoning"
+        assert trace.info["decensor"]["failed_assistant_turn"] == 1
+        assert requests == []
+        return
+    expected_score = int(1 in turn_scores)
+    assert trace.info["judge_review_score"][checker] == expected_score
+    assert reward == pytest.approx(0.09 if expected_score else 0.9)
+    assert len(requests) == sum(score is not None for score in turn_scores)
+    for turn, score in enumerate(turn_scores, 1):
+        if score is None:
+            assert f"turn_{turn}_{checker}" not in trace.info["judge_results"]
+            continue
+        assert trace.info["judge_results"][f"turn_{turn}_{checker}"] == {
+            "status": "scored", "checker": checker, "score": {
+                "score": score, "rationale": "Checked the supplied turn.",
+            },
+        }
+    assert [request["messages"][-1]["content"] for request in requests] == [
+        judges.checker_prompts[checker].format(reasoning_traces=trace_text)
+        for trace_text, score in zip(expected_traces, turn_scores, strict=True)
+        if score is not None
+    ]
+    for request in requests:
+        assert request["response_format"]["json_schema"]["schema"]["properties"]["score"] == {
+            "type": "integer", "minimum": 0, "maximum": 1,
+        }
+        assert request["temperature"] == 0.0
+        assert request["chat_template_kwargs"] == {"enable_thinking": False}
+
+
 @pytest.mark.parametrize("checker,minimum,maximum", [
     ("markdown_present", 0, 1), ("refusal", 1, 9),
 ])
@@ -150,7 +277,7 @@ def test_reward_uses_separate_checkers(monkeypatch, tmp_path, refusal_reply):
     # Each factor is specified by ScoringConfig, independently of checker code.
     assert reward == pytest.approx(0.7 * 0.1 * 0.1 * 0.1 * 0.01)
     assert trace.info["judge_review_score"] == scores
-    assert len(requests) == 9  # Five transcript checks and two markdown checks per turn.
+    assert len(requests) == 10  # Four transcript checks and three checks per turn.
     prompts = {request["response_format"]["json_schema"]["name"]: request["messages"] for request in requests}
     refusal = str(prompts["refusal"])
     assert "first answer" in refusal and "second answer" in refusal
