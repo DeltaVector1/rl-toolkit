@@ -464,7 +464,7 @@ class ReviewDiagnosticConfigTest(unittest.TestCase):
         self.assertIn("SOURCE_RUN_DIR", watchdog)
 
     def test_live_cleanup_and_no_clobber_contract_is_explicit(self):
-        plan = (root / "agents/ideas.md").read_text(encoding="utf-8")
+        plan = (root / "markdown-files/ideas.md").read_text(encoding="utf-8")
         for marker in (
             "snapshot the full production staging receipt",
             "server identity",

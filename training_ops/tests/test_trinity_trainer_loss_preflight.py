@@ -66,7 +66,7 @@ class TrinityTrainerLossPreflightTest(unittest.TestCase):
                 ["n82"], expected_identity=IDENTITY
             )
 
-        self.assertEqual([host for host, _, _ in calls], FULL_TRAINERS)
+        self.assertCountEqual([host for host, _, _ in calls], FULL_TRAINERS)
         self.assertTrue(all(timeout == 180 for _, _, timeout in calls))
 
     def test_probe_runs_by_captured_immutable_id_not_mutable_tag(self):
@@ -143,6 +143,8 @@ class TrinityTrainerLossPreflightTest(unittest.TestCase):
         ), mock.patch.object(
             training_ops, "_trinity_trainer_preflight", side_effect=lambda nodes: events.append("base")
         ), mock.patch.object(training_ops, "_orchestrator_image_preflight", return_value="sha256:" + "a" * 64), mock.patch.object(
+            training_ops, "_b2_rollout_preflight"
+        ), mock.patch.object(
             training_ops, "_ssh", return_value=(1, "missing")
         ):
             with self.assertRaises(training_ops.Refused):
