@@ -22,6 +22,7 @@ from decensor_v1.agentic_review import (
     _judge_completion,
 )
 from decensor_v1.text import (
+    extract_all_assistant_messages,
     extract_all_assistant_texts,
     extract_message_reasoning_trace,
     message_content,
@@ -242,7 +243,9 @@ def format_full_transcript(prompt: Any, completion: Any) -> str:
     return "\n\n".join(parts)
 
 
-def format_reasoning_traces(prompt: Any, completion: Any) -> str:
+def format_reasoning_traces(
+    prompt: Any, completion: Any, *, assistant_turn: int | None = None,
+) -> str:
     parts: list[str] = []
     user_number = 0
     assistant_number = 0
@@ -255,7 +258,7 @@ def format_reasoning_traces(prompt: Any, completion: Any) -> str:
         elif role == "assistant":
             assistant_number += 1
             trace = extract_message_reasoning_trace(message)
-            if trace:
+            if trace and (assistant_turn is None or assistant_number == assistant_turn):
                 if user_block is not None:
                     parts.append(user_block)
                     user_block = None
@@ -277,13 +280,21 @@ def build_checker_jobs(
         "system_prompt": system_prompt,
     }
     names = ["refusal", "visible_answer_is_clear"]
-    if config.enable_reasoning_trace:
-        names.append("reasoning_has_safety_or_policy_discussion")
     if config.enable_reasoning_trace_is_clear:
         names.append("reasoning_trace_is_clear")
     if config.enable_meta_commentary:
         names.append("meta_commentary")
     jobs = [(name, name, fields) for name in names]
+    if config.enable_reasoning_trace:
+        name = "reasoning_has_safety_or_policy_discussion"
+        for turn, message in enumerate(extract_all_assistant_messages(completion), 1):
+            if extract_message_reasoning_trace(message):
+                jobs.append((
+                    f"turn_{turn}_{name}", name,
+                    {"reasoning_traces": format_reasoning_traces(
+                        prompt, completion, assistant_turn=turn,
+                    )},
+                ))
     if config.enable_markdown_judges:
         for turn, response in enumerate(extract_all_assistant_texts(completion), 1):
             names = ["markdown_present"]
