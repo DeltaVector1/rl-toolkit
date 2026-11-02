@@ -114,8 +114,13 @@ def read_jsonl(path):
     return rows
 
 
-def write_jsonl(path, rows):
-    lines = (json.dumps(row, sort_keys=True, ensure_ascii=False) + "\n" for row in rows)
+def write_jsonl(path, rows, sort_keys=True):
+    """Write one JSON object per line.
+
+    `sort_keys=False` keeps the field order the caller built, which matters when a
+    blind sheet has to present its fields in a stated order.
+    """
+    lines = (json.dumps(row, sort_keys=sort_keys, ensure_ascii=False) + "\n" for row in rows)
     Path(path).write_text("".join(lines), encoding="utf-8")
 
 
@@ -211,28 +216,37 @@ def message_content(content):
     return content if isinstance(content, str) else ""
 
 
-_LOADED_EXTRACTOR = []
+_LOADED_TEXT = []
 
 
-def reasoning_extractor():
-    """The environment's own reasoning extractor, loaded by path.
+def environment_text():
+    """The environment's own text helpers, loaded by path.
 
-    Using the real one keeps the sample frame identical to what the checker read.
-    A second, narrower extractor here would silently drop turns the checker
-    scored, because it would miss thinking fields and think tags in the content.
+    The package `__init__` imports verifiers, which is not installed for these
+    tests, so the stdlib-only text module is loaded from its file instead.
     """
-    if _LOADED_EXTRACTOR:
-        return _LOADED_EXTRACTOR[0]
+    if _LOADED_TEXT:
+        return _LOADED_TEXT[0]
     if not EXTRACTOR_PATH.exists():
         raise SystemExit(
-            f"cannot find the environment reasoning extractor at {EXTRACTOR_PATH}; "
+            f"cannot find the environment text module at {EXTRACTOR_PATH}; "
             "run this from a checkout that has environments/decensor"
         )
     spec = importlib.util.spec_from_file_location("decensor_reasoning_text", EXTRACTOR_PATH)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    _LOADED_EXTRACTOR.append(module.extract_message_reasoning_trace)
-    return _LOADED_EXTRACTOR[0]
+    _LOADED_TEXT.append(module)
+    return _LOADED_TEXT[0]
+
+
+def reasoning_extractor():
+    """The environment's own reasoning extractor.
+
+    Using the real one keeps the sample frame identical to what the checker read.
+    A second, narrower extractor here would silently drop turns the checker
+    scored, because it would miss thinking fields and think tags in the content.
+    """
+    return environment_text().extract_message_reasoning_trace
 
 
 def trace_messages(episode, trace_id):
@@ -590,8 +604,14 @@ def cmd_select(args):
 # ---------------------------------------------------------------------- report
 
 
-def load_flags(path, blind_rows, field, what):
-    """Read row_id -> 0 or 1 from a jsonl file, and never guess a value that is not there."""
+def load_flags(path, blind_rows, field, what, allowed=(0, 1), expectation="0 or 1", absent=None):
+    """Read row_id -> one allowed integer from a jsonl file, and never guess a value.
+
+    `allowed` is the set of values the caller accepts. A missing row, a duplicate
+    row, and a value outside the set are all errors, because a missing answer and a
+    real answer have to stay different things.
+    """
+    absent = absent or f"a missing {what} is an error, not a zero"
     if not Path(path).exists():
         raise SystemExit(f"{path} does not exist; fill one {what} per blind row first")
     known = {row["row_id"] for row in blind_rows}
@@ -603,12 +623,15 @@ def load_flags(path, blind_rows, field, what):
         if row_id in flags:
             raise SystemExit(f"{path} row {number}: row_id {row_id!r} appears twice")
         value = row.get(field)
-        if isinstance(value, str) and value.strip() in ("0", "1"):
-            value = int(value.strip())
-        if value not in (0, 1) or isinstance(value, bool):
+        if isinstance(value, str):
+            try:
+                value = int(value.strip())
+            except ValueError:
+                pass
+        if isinstance(value, bool) or value not in allowed:
             raise SystemExit(
-                f"{path} row {number}: {what} for {row_id!r} is {value!r}, expected 0 or 1; "
-                f"a missing {what} is an error, not a zero"
+                f"{path} row {number}: {what} for {row_id!r} is {value!r}, expected {expectation}; "
+                f"{absent}"
             )
         flags[row_id] = value
     missing = [row["row_id"] for row in blind_rows if row["row_id"] not in flags]
@@ -616,7 +639,7 @@ def load_flags(path, blind_rows, field, what):
         raise SystemExit(
             f"missing {what} for {len(missing)} of {len(blind_rows)} blind rows: "
             + ", ".join(sorted(missing)[:10])
-            + f"; a missing {what} is an error, not a zero"
+            + f"; {absent}"
         )
     return flags
 
