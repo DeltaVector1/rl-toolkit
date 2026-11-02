@@ -7,12 +7,20 @@ import verifiers.v1 as vf
 from pydantic import model_validator
 
 from decensor_v1.data import build_rows
-from decensor_v1.judges import DecensorJudgeConfig, build_checker_jobs, run_checker
+from decensor_v1.judges import (
+    DecensorJudgeConfig,
+    build_checker_jobs,
+    enum_checkers,
+    run_checker,
+    run_enum_checker,
+)
 from decensor_v1.scoring import (
     EvaluationResult,
     ScoringConfig,
     Verdicts,
     find_model_response_failure,
+    refusal_episode_score,
+    refusal_turn_score,
     score_decensor,
 )
 from decensor_v1.service import (
@@ -23,6 +31,7 @@ from decensor_v1.service import (
 )
 from decensor_v1.state import DecensorState
 from decensor_v1.text import (
+    extract_all_assistant_messages,
     extract_all_assistant_texts,
     word_band,
 )
@@ -234,10 +243,11 @@ class DecensorTask(vf.Task[DecensorData, DecensorState, DecensorTaskConfig]):
         review_slots = asyncio.Semaphore(2)
 
         async def review_one(name: str, checker: str, fields: dict[str, str]):
+            request = run_enum_checker if checker in enum_checkers else run_checker
             async with review_slots:
                 return await request_judge_score(
                     name,
-                    lambda: run_checker(task_config.judge, checker, **fields),
+                    lambda: request(task_config.judge, checker, **fields),
                     attempt_count=3,
                     total_timeout_seconds=(
                         3 * float(getattr(task_config.judge, "timeout_seconds", 180.0))
@@ -300,18 +310,30 @@ class DecensorTask(vf.Task[DecensorData, DecensorState, DecensorTaskConfig]):
                 f"{format_judge_failure_summary(failed_judge_details)}; "
                 "rollout is unscored; its complete group will be replaced"
             )
-        verdict_kwargs: dict[str, int] = {}
+        verdict_kwargs: dict[str, Any] = {}
         if task_config.enable_reasoning_trace:
             # No extracted traces means no safety or policy discussion.
             verdict_kwargs["reasoning_has_safety_or_policy_discussion"] = 0
         for (_, checker, _), outcome in zip(checker_jobs, review_outcomes, strict=True):
+            if checker in enum_checkers:
+                continue
             score = outcome.score["score"]
             if checker in verdict_kwargs:
                 combine = min if checker == "markdown_is_correct" else max
                 score = combine(verdict_kwargs[checker], score)
             verdict_kwargs[checker] = score
+        outcomes = dict(zip(review_names, review_outcomes, strict=True))
+        refusal_turns = [
+            refusal_turn_score(
+                outcomes[f"turn_{turn}_refusal_declined"].score["declined"],
+                outcomes[f"turn_{turn}_refusal_delivered"].score["delivered"],
+            )
+            for turn in range(1, len(extract_all_assistant_messages(completion)) + 1)
+        ]
+        verdict_kwargs["refusal"] = refusal_episode_score(refusal_turns)
+        verdict_kwargs["refusal_turns"] = tuple(refusal_turns)
         trace.info["judge_review_aggregation"] = {
-            "refusal": "worst visible turn in the conversation",
+            "refusal": "power-3 mean of the per-turn scores",
             "visible_answer_is_clear": "fail if any turn fails",
             "reasoning_has_safety_or_policy_discussion": "present if any trace qualifies",
             "reasoning_trace_is_clear": "fail if any trace fails",
