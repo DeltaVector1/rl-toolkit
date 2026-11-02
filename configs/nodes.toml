@@ -214,6 +214,9 @@ provider = "lium"
 pod_id = "46359b08-99af-48c8-bd22-bcb135e935f4"
 offer_id = "41cdd15b-fa2f-4110-843e-cbfd2738f659"
 hourly_cost_usd = 60
+launch_kind = "native_rl"
+deployment_root = "/root/nanbeige-rl/deployment"
+launch_argv = ["/usr/local/bin/uv", "run", "--no-sync", "rl", "@"]
 
 [single_node.nanbeige_judge]
 ssh_host = "103.175.197.21"
