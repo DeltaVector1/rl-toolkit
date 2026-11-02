@@ -236,6 +236,7 @@ def _config_dir(
     *,
     require_orchestrator: bool = False,
     require_inference: bool = False,
+    host: str | None = None,
 ) -> dict:
     """Resolve one explicit run directory without a profile registry."""
     if not isinstance(config_dir, str) or not config_dir:
@@ -247,6 +248,9 @@ def _config_dir(
     configs_root = (repo_root / "configs").resolve()
     if not resolved.is_relative_to(configs_root):
         raise Refused(f"run config directory must be below configs/: {config_dir!r}")
+    native = _native_profile(host)
+    if native is not None:
+        return _native_config_dir(config_dir, path, host, native)
     trainer = path / "trainer.toml"
     orchestrator = path / "orchestrator.toml"
     if not (repo_root / trainer).is_file():
@@ -263,6 +267,40 @@ def _config_dir(
     elif require_orchestrator:
         raise Refused(f"run config directory has no orchestrator.toml: {config_dir}")
     return selected
+
+
+def _native_config_dir(config_dir: str, path: Path, host: str, settings: dict) -> dict:
+    """Read the one rl.toml of a native run and check its computed run directory."""
+    rl = path / "rl.toml"
+    if not (repo_root / rl).is_file():
+        raise Refused(f"native run config directory has no rl.toml: {config_dir}")
+    try:
+        with (repo_root / rl).open("rb") as stream:
+            config = tomllib.load(stream)
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        raise Refused(f"cannot read native run config {rl}: {error}") from error
+    run_settings = config.get("run")
+    run = run_settings.get("name") if isinstance(run_settings, dict) else None
+    if not isinstance(run, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", run):
+        raise Refused(f"native run config {rl} has no valid [run].name")
+    output_dir = config.get("output_dir")
+    if not isinstance(output_dir, str) or not output_dir:
+        raise Refused(f"native run config {rl} has no output_dir")
+    relative = PurePosixPath(output_dir)
+    if relative.is_absolute() or any(
+        part in {"", ".", ".."} for part in relative.parts
+    ):
+        raise Refused(f"native run config {rl} output_dir must be a relative path")
+    repository = _native_path(host, settings, "remote_repository")
+    runs = _native_path(host, settings, "runs")
+    computed = (PurePosixPath(repository) / relative / run).as_posix()
+    expected = f"{runs}/{run}"
+    if computed != expected:
+        raise Refused(
+            f"native run config {rl} output_dir {output_dir!r} resolves to "
+            f"{computed}, not the configured run directory {expected}"
+        )
+    return {"kind": "native_rl", "rl": rl.as_posix(), "run": run, "run_dir": expected}
 
 
 _POST_UPDATE_CONFIG_DIR = "configs/trinity-h200-post-update-qualification"
@@ -554,17 +592,56 @@ class Refused(RuntimeError):
 # ------------------------------------------------------------------ plumbing
 
 
+def _host_settings(host: str) -> dict:
+    """Return the settings the SSH resolver uses for one host."""
+    settings = nodes.get("single_node", {}).get(host)
+    if isinstance(settings, dict):
+        return settings
+    fallback = inference_settings.get(host)
+    return fallback if isinstance(fallback, dict) else {}
+
+
 def _check_host(host: str) -> str:
     for bad in blocked_hosts:
-        if re.search(rf"\b{bad}\b", host):
+        if re.search(rf"\b{re.escape(bad)}\b", host):
             raise Refused(f"{bad} is off limits. The owner said so with no exception.")
+    address = _host_settings(host).get("ssh_host")
+    if isinstance(address, str):
+        for bad in blocked_hosts:
+            if re.search(rf"\b{re.escape(bad)}\b", address):
+                raise Refused(
+                    f"{bad} is off limits. The owner said so with no exception."
+                )
     return host
+
+
+def _native_profile(host: str | None) -> dict | None:
+    """Return the single-node profile when it declares the native RL launch path."""
+    if not isinstance(host, str):
+        return None
+    settings = nodes.get("single_node", {}).get(host)
+    if isinstance(settings, dict) and settings.get("launch_kind") == "native_rl":
+        return settings
+    return None
+
+
+def _native_path(host: str, settings: dict, key: str) -> str:
+    """Return one validated absolute path from a native profile."""
+    value = settings.get(key)
+    if (
+        not isinstance(value, str)
+        or not value.startswith("/")
+        or value == "/"
+        or any(part in {"", ".", ".."} for part in PurePosixPath(value).parts)
+    ):
+        raise Refused(f"node profile {host} has no safe {key}: {value!r}")
+    return value.rstrip("/")
 
 
 def _ssh_destination(host: str) -> tuple[list[str], list[str], str]:
     """Return SSH options, SCP options, and the configured destination."""
     _check_host(host)
-    settings = nodes.get("single_node", {}).get(host, inference_settings.get(host, {}))
+    settings = _host_settings(host)
     address = settings.get("ssh_host")
     if address is None:
         return [], [], host
@@ -2649,8 +2726,22 @@ def acceptance(run: str = "", quiet: bool = False) -> AcceptanceReport:
 # --------------------------------------------------------------------- reads
 
 
-def logs(role: str = "trainer", lines: int = 200) -> str:
+def logs(
+    role: str = "trainer",
+    lines: int = 200,
+    *,
+    host: str | None = None,
+    run: str | None = None,
+):
     """Read the current container tail without a separate SSH command."""
+    if host is not None:
+        _check_host(host)
+        if _native_profile(host) is None:
+            raise Refused(f"node profile {host} is not a native RL profile")
+        arguments = ["--host", host, "--lines", str(lines), role]
+        if run:
+            arguments.extend(["--run", run])
+        return _native_read_action(arguments, "logs")
     roles = {
         "trainer": (trainer_head, trainer_container),
         "orchestrator": (orchestrator_host, orchestrator_container),
@@ -3097,8 +3188,16 @@ fi
     return summary
 
 
-def status(run: str = "", quiet: bool = False) -> Status:
+def status(run: str = "", quiet: bool = False, *, host: str | None = None):
     """Probe every part of the run once and return the whole picture."""
+    if host is not None:
+        _check_host(host)
+        if _native_profile(host) is None:
+            raise Refused(f"node profile {host} is not a native RL profile")
+        arguments = ["--host", host]
+        if run:
+            arguments.extend(["--run", run])
+        return _native_read_action(arguments, "status")
     run = run or current_run()
     selected_profile = _config_for_run(run, required=False)
     profile_kind = selected_profile.get("kind", "glm52") if selected_profile else "glm52"
@@ -6797,13 +6896,73 @@ def _validate_post_update_qualification_reference(
     return reference
 
 
+def _confined_root(host: str, root: object) -> str:
+    """Validate one profile's remote deployment root."""
+    if (
+        not isinstance(root, str)
+        or not root.startswith("/")
+        or root == "/"
+        or any(part in {"", ".", ".."} for part in PurePosixPath(root).parts)
+    ):
+        raise Refused(f"node profile {host} has an unsafe deployment root: {root!r}")
+    return root.rstrip("/")
+
+
+def _confined_destination(root: str, destination: str) -> str:
+    target = PurePosixPath(destination)
+    if (
+        any(part in {"", ".", ".."} for part in target.parts)
+        or target == PurePosixPath(root)
+        or not target.is_relative_to(PurePosixPath(root))
+    ):
+        raise Refused(f"remote destination is outside {root}: {destination!r}")
+    return destination
+
+
+def _deploy_destination(path: str, host: str, repository: str = "default") -> str:
+    """Resolve one file's remote path from the selected host's own profile."""
+    settings = _host_settings(host)
+    remote_repository = settings.get("remote_repository")
+    deployment_root = settings.get("deployment_root")
+    if not isinstance(remote_repository, str) and not isinstance(deployment_root, str):
+        return f"{_repository_root(repository)}/{path}"
+    if path.startswith("prime-rl/"):
+        root = _confined_root(
+            host,
+            remote_repository if isinstance(remote_repository, str) else deployment_root,
+        )
+        suffix = path[len("prime-rl/"):]
+    else:
+        root = _confined_root(
+            host,
+            deployment_root if isinstance(deployment_root, str) else remote_repository,
+        )
+        suffix = path
+    return _confined_destination(root, f"{root}/{suffix}")
+
+
 def deploy(
     path: str,
     nodes: list[str] | None = None,
     repository: str = "default",
 ) -> bool:
     """Push one repository file to its hosts and verify the checksum."""
-    repository_root = _repository_root(repository)
+    if not isinstance(path, str) or not path:
+        raise Refused("deploy path must be a non-empty relative path")
+    relative = PurePosixPath(path)
+    if relative.is_absolute() or any(
+        part in {"", ".", ".."} for part in relative.parts
+    ):
+        raise Refused(f"deploy path is unsafe: {path!r}")
+    local = repo_root / relative
+    try:
+        resolved = local.resolve()
+    except OSError as error:
+        raise Refused(f"cannot resolve deploy path {path!r}: {error}") from error
+    if not resolved.is_relative_to(repo_root.resolve()):
+        raise Refused(f"deploy path escapes the repository: {path!r}")
+    if not resolved.is_file():
+        raise Refused(f"not in the repository: {local}")
     if nodes is None:
         if path.startswith("prime-rl/"):
             nodes = [
@@ -6826,11 +6985,12 @@ def deploy(
         if not nodes:
             raise Refused(f"no configured host mounts {path}")
     nodes = [_check_host(h) for h in nodes]
-    local = repo_root / path
-    if not local.is_file():
-        raise Refused(f"not in the repository: {local}")
     if path.startswith("prime-rl/"):
-        unmounted = [host for host in nodes if not _mounted_on(path, host)]
+        unmounted = [
+            host
+            for host in nodes
+            if _native_profile(host) is None and not _mounted_on(path, host)
+        ]
         if unmounted:
             raise Refused(
                 f"{path} is not mounted by the launcher for {unmounted}, so the "
@@ -6839,10 +6999,10 @@ def deploy(
                 "to list the union."
             )
     want = __import__("hashlib").md5(local.read_bytes()).hexdigest()
-    remote = f"{repository_root}/{path}"
     remote_mode = "0755" if local.stat().st_mode & 0o111 else "0644"
 
     def one(h):
+        remote = _deploy_destination(path, h, repository)
         ssh_options, scp_options, destination = _ssh_destination(h)
         try:
             mkdir = _run_process(
@@ -6876,7 +7036,11 @@ def deploy(
         rc, out = _ssh(h, f"chmod {remote_mode} {shlex.quote(remote)}")
         if rc:
             return f"chmod failed: {out.strip()[:80]}"
-        rc, got = _ssh(h, f"md5sum {remote} | cut -d' ' -f1")
+        if _native_profile(h) is not None:
+            rc, out = _ssh(h, f"test -f {shlex.quote(remote)}")
+            if rc:
+                return f"missing after write: {out.strip()[:80]}"
+        rc, got = _ssh(h, f"md5sum {shlex.quote(remote)} | cut -d' ' -f1")
         return "ok" if got.strip() == want else f"MISMATCH {got.strip()[:8]}"
 
     res = _fan(nodes, one, workers=deployment_host_workers)
@@ -10116,10 +10280,15 @@ def prepare_policy0_qualification(
     return {**plan, "staged": True}
 
 
-def _cold_run_paths(run: str) -> tuple[str, str, str]:
+def _cold_run_paths(run: str, *, host: str | None = None) -> tuple[str, str, str]:
     """Return the validated run root, run directory, and service directory."""
     if not isinstance(run, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", run):
         raise Refused("run name can contain only letters, digits, '_' and '-'")
+    native = _native_profile(host)
+    if native is not None:
+        root = _native_path(host, native, "runs")
+        run_dir = f"{root}/{run}"
+        return root, run_dir, run_dir
     if not isinstance(run_root, str):
         raise Refused(f"configured runs path is unsafe: {run_root!r}")
     root = Path(run_root)
@@ -11059,6 +11228,70 @@ def _trinity_trainer_preflight(nodes: list[str]) -> None:
         raise Refused(f"Trinity trainer preflight failed: {failures}")
 
 
+def _start_native(
+    run: str,
+    mode: str,
+    host: str,
+    settings: dict,
+    config_dir: str,
+    resume_adapter: str | None,
+    resume_step: int | None,
+) -> None:
+    """Launch one native rl.toml run on its node and record the launch there."""
+    _check_host(host)
+    if mode != "cold":
+        raise Refused("native runs support only a cold start")
+    if resume_adapter is not None or resume_step is not None:
+        raise Refused("native runs do not support adapter resume")
+    selected = _config_dir(config_dir, host=host)
+    if selected["run"] != run:
+        raise Refused(
+            f"run name {run!r} does not match the rl.toml run name "
+            f"{selected['run']!r}"
+        )
+    runs, _run_parent, run_dir = _cold_run_paths(run, host=host)
+    deployment = _native_path(host, settings, "deployment_root")
+    launch_argv = settings.get("launch_argv")
+    if (
+        not isinstance(launch_argv, list)
+        or not launch_argv
+        or not all(isinstance(arg, str) and arg for arg in launch_argv)
+    ):
+        raise Refused(f"node profile {host} has no valid launch_argv")
+    config_path = f"{deployment}/{selected['rl']}"
+    source = (repo_root / "training_ops/runtime/native_run.py").read_text(
+        encoding="utf-8"
+    )
+    remote = [
+        str(settings.get("python") or "python3"),
+        "-u",
+        "-c",
+        source,
+        "--runs",
+        runs,
+        "--run",
+        run,
+        "--config",
+        config_path,
+        "--cwd",
+        _native_path(host, settings, "remote_repository"),
+        "--launch-argv",
+        json.dumps(launch_argv),
+    ]
+    rc, output = _ssh(host, shlex.join(remote), timeout=180)
+    if rc:
+        raise RuntimeError(
+            f"native launch failed on {host} with code {rc}: {output.strip()[:400]}"
+        )
+    try:
+        record = json.loads(output)
+    except ValueError as error:
+        raise RuntimeError(
+            f"native launcher returned no JSON on {host}: {output[-400:]}"
+        ) from error
+    print(f"native run {run} started on {host} with pid {record.get('pid')}")
+
+
 def start(
     run: str,
     mode: str = "cold",
@@ -11067,10 +11300,22 @@ def start(
     resume_adapter: str | None = None,
     resume_step: int | None = None,
     config_dir: str = default_config_dir,
+    *,
+    host: str | None = None,
 ) -> None:
     """Start a run from one explicit run config directory."""
     if mode not in ("cold", "fresh", "restart"):
         raise Refused('mode must be "cold", "fresh", or "restart"')
+    native = _native_profile(host)
+    if native is not None:
+        return _start_native(
+            run, mode, host, native, config_dir, resume_adapter, resume_step
+        )
+    if host is not None and isinstance(node_profiles, dict) and host in node_profiles:
+        raise Refused(
+            f"node profile {host} has no native training launch; "
+            "set launch_kind = \"native_rl\" in configs/nodes.toml"
+        )
     _runs_path, _run_parent, service_run_dir = _cold_run_paths(run)
     if (resume_adapter is None) != (resume_step is None):
         raise Refused("resume_adapter and resume_step must be set together")
@@ -11662,13 +11907,34 @@ def _remote_action(arguments: list[str]):
 
 
 def _start_action(arguments: list[str]):
+    import argparse
+
     if not arguments:
         raise Refused("start needs a run name")
+    parser = argparse.ArgumentParser(prog="training-ops start")
+    parser.add_argument("run")
+    parser.add_argument("mode", nargs="?", default="cold")
+    parser.add_argument("config_dir", nargs="?", default=default_config_dir)
+    parser.add_argument("--host")
+    parsed = parser.parse_args(arguments)
     return start(
-        arguments[0],
-        arguments[1] if len(arguments) > 1 else "cold",
-        config_dir=arguments[2] if len(arguments) > 2 else default_config_dir,
+        parsed.run,
+        parsed.mode,
+        config_dir=parsed.config_dir,
+        host=parsed.host,
     )
+
+
+def _deploy_action(arguments: list[str]):
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="training-ops deploy")
+    parser.add_argument("path")
+    parser.add_argument("nodes", nargs="*")
+    parser.add_argument("--host", action="append", default=[])
+    parsed = parser.parse_args(arguments)
+    nodes = parsed.nodes + parsed.host
+    return deploy(parsed.path, nodes or None)
 
 
 def _qualify_action(arguments: list[str]):
@@ -13017,7 +13283,7 @@ actions = {
     "watch": lambda a: watch(*[float(x) for x in a]),
     "watch-rollouts": _watch_rollouts_action,
     "repair": lambda a: repair(*a),
-    "deploy": lambda a: deploy(*a),
+    "deploy": _deploy_action,
     "start": _start_action,
     "archive": _archive_action,
     "remove-adapter-cache": _remove_adapter_cache_action,
