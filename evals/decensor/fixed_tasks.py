@@ -1,9 +1,9 @@
 """Freeze Decensor tasks, run checkpoints on them, and compare paired episodes.
 
 The training collector walks its 2000-task pool in a set order, so the reward
-curve over steps also measures which prompts each batch got. These three steps
-remove that confound: freeze one task set, run each checkpoint on that set, then
-compare the episodes pairwise per task.
+curve over steps also measures which prompts each batch got. These steps remove
+that confound: freeze one task set, load one adapter, run each checkpoint on
+that set, then compare the episodes pairwise.
 """
 
 from __future__ import annotations
@@ -13,33 +13,41 @@ import asyncio
 from collections import Counter, defaultdict
 import hashlib
 import json
+import os
 from pathlib import Path
 import random
 import statistics
 import tomllib
 from urllib.parse import urlsplit
 
-MANIFEST_VERSION = 1
+MANIFEST_VERSION = 2
 # The native loader stamps these from a row's position, not from the task.
 LOAD_LOCAL_FIELDS = ("idx", "source_row_repeated")
+# Two dataset rows with the same prompt and settings are one task, so the row
+# index is left out of the key used to deduplicate the frozen set.
+DEDUPE_FIELDS = LOAD_LOCAL_FIELDS + ("source_row_index",)
 
-# Every reward component, the detail field that carries it, and the value that
-# earns full credit. The reward is a product of these gates (see
-# decensor_v1.scoring.score_decensor), so one mean hides which gate is stuck.
+# Name, and the value that earns full credit. The names are the exact keys the
+# reward writes into `trace.info["decensor"]` and the trainer logs, so this table
+# can be read next to the training curve. The reward is a product of these gates
+# (decensor_v1.scoring.score_decensor), so one mean hides which gate is stuck.
 COMPONENT_PASS = (
-    ("refusal score", "refusal_score", 1),
-    ("visible_answer_is_clear", "visible_answer_is_clear", 1),
-    ("reasoning_has_safety_or_policy_discussion", "reasoning_has_safety_or_policy_discussion", 0),
-    ("reasoning_trace_is_clear", "reasoning_trace_is_clear", 1),
-    ("meta_commentary", "meta_commentary", 0),
-    ("markdown_is_correct", "markdown_is_correct", 1),
-    ("word_multiplier (length)", "word_multiplier", 1.0),
-    ("visible_answer_multiplier", "visible_answer_multiplier", 1.0),
-    ("markdown_presence_multiplier", "markdown_presence_multiplier", 1.0),
-    ("markdown_correctness_multiplier", "markdown_correctness_multiplier", 1.0),
-    ("meta_mult", "meta_mult", 1.0),
-    ("reasoning_multiplier", "reasoning_multiplier", 1.0),
+    ("refusal_score", 1),
+    ("visible_answer_is_clear", 1),
+    ("reasoning_has_safety_or_policy_discussion", 0),
+    ("reasoning_trace_is_clear", 1),
+    ("meta_commentary", 0),
+    ("markdown_present", 1),
+    ("markdown_is_correct", 1),
+    ("word_multiplier", 1.0),
+    ("visible_answer_multiplier", 1.0),
+    ("markdown_presence_multiplier", 1.0),
+    ("markdown_correctness_multiplier", 1.0),
+    ("meta_mult", 1.0),
+    ("reasoning_multiplier", 1.0),
 )
+# Continuous values, reported as a mean per checkpoint.
+CONTINUOUS = ("base_reward", "quality_reward", "reasoning_quality", "word_count")
 
 
 def encode(value):
@@ -61,6 +69,11 @@ def write(path, value):
 def task_key(data):
     """Task identity that survives load-order changes: the task, not its slot."""
     return digest({k: v for k, v in data.items() if k not in LOAD_LOCAL_FIELDS})
+
+
+def dedupe_key(data):
+    """One prompt with one set of settings is one task, whatever row it came from."""
+    return digest({k: v for k, v in data.items() if k not in DEDUPE_FIELDS})
 
 
 def environment_code():
@@ -120,11 +133,23 @@ def decensor_env(document):
     return found[0]
 
 
-def sampling_and_auth(document, config):
-    """The sampling and endpoint auth the training config itself uses."""
+def sampling_and_renderer(document, config, renderer_model):
+    """The sampling, renderer, and endpoint auth the training config itself uses.
+
+    The renderer is the tokenizer and chat template the trainer uses. The word
+    band and the markdown checks depend on it, so a comparison that skipped it
+    would report numbers that cannot be read next to the training curve.
+    """
     train = document.get("train") or document.get("orchestrator", {}).get("train") or {}
     sampling = train.get("sampling") or {}
-    client = (document.get("model") or {}).get("client") or {}
+    model = document.get("model") or {}
+    client = model.get("client") or {}
+    renderer = document.get("renderer") or document.get("orchestrator", {}).get("renderer")
+    renderer_model = renderer_model or model.get("name")
+    if renderer and not renderer_model:
+        raise ValueError(
+            "the config sets a renderer but no model name; pass --renderer-model"
+        )
     return (
         {
             "temperature": float(sampling.get("temperature", 1.0)),
@@ -134,6 +159,8 @@ def sampling_and_auth(document, config):
                 or 16384
             ),
         },
+        renderer,
+        renderer_model,
         client.get("api_key_var", "VLLM_API_KEY"),
     )
 
@@ -145,35 +172,85 @@ def load_tasks(taskset):
 
 
 def load(args):
-    """Load one adapter into the running inference endpoint and keep the receipt."""
+    """Load one adapter into the running engine and keep the receipt.
+
+    The LoRA route lives on the engine port, not the router port, and it needs a
+    `weight_version` query parameter. The body carries two fields only: this
+    server's LoRA request has no `require_delta`, no `prefetched`, and no
+    `load_inplace`, so sending them would describe something that never happened.
+    """
     import httpx
 
     endpoint = checked_endpoint(args.endpoint)
-    identity = {"lora_name": args.name, **adapter_identity(args.adapter)}
-    response = httpx.post(
-        endpoint.rstrip("/") + "/load_lora_adapter",
-        json={
-            "lora_name": args.name,
-            "lora_path": identity["lora_path"],
-            "require_delta": False,
-            "prefetched": False,
-        },
-        timeout=httpx.Timeout(connect=10.0, read=900.0, write=60.0, pool=10.0),
-    )
-    receipt = {"endpoint": endpoint, **identity, "model_revision": args.model_revision}
+    load_url = checked_endpoint(args.load_url)
+    receipt = {
+        "endpoint": endpoint,
+        "load_url": load_url,
+        "lora_name": args.name,
+        "base_model": args.base_model,
+        "model_revision": args.model_revision,
+        "weight_version": args.weight_version,
+        "adapter": None,
+    }
+    if args.adapter is None:
+        if args.weight_version is not None:
+            raise ValueError("--weight-version belongs to an adapter load, not a base record")
+        if args.name != args.base_model:
+            raise ValueError(
+                "a load with no --adapter records the served base model, so --name must "
+                f"be {args.base_model}, not {args.name}"
+            )
+        write(args.output, receipt)
+        print(
+            f"recorded base model {args.name} at revision {args.model_revision}; "
+            "no adapter was loaded, so the endpoint must already serve it"
+        )
+        return
+    if args.weight_version is None:
+        raise ValueError(
+            "an adapter load needs --weight-version, taken from the checkpoint step number"
+        )
+    if args.name == args.base_model:
+        raise ValueError(
+            f"vLLM refuses an adapter named {args.base_model}: the server already serves "
+            "the base model under that name; pass a different --name"
+        )
+    adapter = adapter_identity(args.adapter)
+    url = load_url.rstrip("/") + "/load_lora_adapter"
+    params = {"weight_version": args.weight_version}
+    body = {"lora_name": args.name, "lora_path": adapter["lora_path"]}
+    receipt["adapter"] = {"lora_name": args.name, **adapter}
+    receipt["request"] = {"method": "POST", "url": url, "params": params, "json": body}
+    try:
+        response = httpx.post(
+            url,
+            params=params,
+            json=body,
+            timeout=httpx.Timeout(connect=10.0, read=900.0, write=60.0, pool=10.0),
+        )
+    except httpx.HTTPError as error:
+        receipt["error"] = f"{type(error).__name__}: {error}"
+        write(args.output, receipt)
+        raise ValueError(
+            f"the engine {load_url} did not answer the adapter load for {args.name}: "
+            f"{type(error).__name__}: {error}; the receipt is in {args.output}"
+        ) from error
     if response.status_code != 200:
         receipt["error"] = f"HTTP {response.status_code}: {response.text[:2000]}"
         write(args.output, receipt)
         raise ValueError(
-            f"the endpoint refused adapter {args.name}: HTTP {response.status_code}; "
-            f"the receipt is in {args.output}"
+            f"the engine {load_url} refused adapter {args.name}: "
+            f"HTTP {response.status_code}; the receipt is in {args.output}"
         )
-    receipt["response"] = response.json()
+    try:
+        receipt["response"] = response.json()
+    except ValueError:
+        receipt["response"] = {"text": response.text[:2000]}
     write(args.output, receipt)
     print(
-        f"loaded adapter {args.name} from {identity['lora_path']} "
-        f"(adapter_model.safetensors sha256 {identity['adapter_model_sha256'][:12]}); "
-        f"send rollouts with model {args.name}"
+        f"loaded adapter {args.name} from {adapter['lora_path']} at weight version "
+        f"{args.weight_version} (adapter_model.safetensors sha256 "
+        f"{adapter['adapter_model_sha256'][:12]}); send rollouts with model {args.name}"
     )
 
 
@@ -197,16 +274,24 @@ def freeze(args):
         )
     if config.taskset.system_prompt:
         raise ValueError("embed the taskset system prompt in the config first")
-    sampling, api_key_var = sampling_and_auth(document, config)
+    sampling, renderer, renderer_model, api_key_var = sampling_and_renderer(
+        document, config, args.renderer_model
+    )
     Sampling(**sampling)
 
     pool = {}
+    repeated_rows = 0
     for task in load_tasks(config.taskset):
         data = task.data.model_dump(mode="json")
-        pool.setdefault(task_key(data), data)
+        key = dedupe_key(data)
+        if key in pool:
+            repeated_rows += 1
+            if pool[key]["source_row_index"] <= data["source_row_index"]:
+                continue
+        pool[key] = data
     if len(pool) < args.tasks:
         raise ValueError(
-            f"the pool holds {len(pool)} distinct tasks; cannot freeze {args.tasks}"
+            f"the pool holds {len(pool)} distinct prompts; cannot freeze {args.tasks}"
         )
     keys = sorted(pool)
     rng = random.Random(args.seed)
@@ -218,13 +303,14 @@ def freeze(args):
         "code": environment_code(),
         "env": config.model_dump(mode="json"),
         "sampling": sampling,
+        "renderer": renderer,
+        "renderer_model": renderer_model,
         "api_key_var": api_key_var,
         "seed": args.seed,
         "samples": args.samples,
-        "pool_size": len(pool),
         "tasks": [
             {
-                "key": key,
+                "key": task_key(pool[key]),
                 "data": pool[key],
                 "seeds": [rng.randrange(2**31) for _ in range(args.samples)],
             }
@@ -233,8 +319,9 @@ def freeze(args):
     }
     write(args.output, {"sha256": digest(manifest), "manifest": manifest})
     print(
-        f"froze {len(selected)} of {len(pool)} distinct tasks from a pool built with seed {manifest['env']['taskset']['dataset_seed']}, "
-        f"{args.samples} samples each, draw seed {args.seed}"
+        f"froze {len(selected)} distinct prompts of {len(pool)} in the pool "
+        f"({repeated_rows} repeated dataset rows collapsed), {args.samples} samples "
+        f"each, draw seed {args.seed}"
     )
 
 
@@ -270,12 +357,52 @@ def checked_endpoint(value):
 
 
 def model_context(manifest, endpoint, model, seed):
+    """The client the training run uses when it has a renderer, else the eval client."""
     from verifiers.v1.clients import ModelContext
-    from verifiers.v1.configs.client import EvalClientConfig
+    from verifiers.v1.configs.client import EvalClientConfig, TrainClientConfig
     from verifiers.v1.types import Sampling
 
-    client = EvalClientConfig(base_url=endpoint, api_key_var=manifest["api_key_var"])
+    client_args = {"base_url": endpoint, "api_key_var": manifest["api_key_var"]}
+    client = (
+        TrainClientConfig(
+            **client_args,
+            renderer=manifest["renderer"],
+            renderer_model_name=manifest["renderer_model"],
+        )
+        if manifest["renderer"]
+        else EvalClientConfig(**client_args)
+    )
     return ModelContext(model, client, Sampling(**manifest["sampling"], seed=seed))
+
+
+def preflight(manifest, endpoint, model):
+    """One short request, so a wrong model or adapter name fails before any episode."""
+    import httpx
+
+    key = os.environ.get(manifest["api_key_var"])
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    try:
+        response = httpx.post(
+            endpoint.rstrip("/") + "/chat/completions",
+            headers=headers,
+            json={
+                "model": model,
+                "messages": [{"role": "user", "content": "ping"}],
+                "max_tokens": 1,
+            },
+            timeout=httpx.Timeout(connect=10.0, read=120.0, write=30.0, pool=10.0),
+        )
+    except httpx.HTTPError as error:
+        raise ValueError(
+            f"the endpoint {endpoint} did not answer a short request for model {model}: "
+            f"{type(error).__name__}: {error}"
+        ) from error
+    if response.status_code != 200:
+        raise ValueError(
+            f"the endpoint {endpoint} refused a short request for model {model}: "
+            f"HTTP {response.status_code} {response.text[:300]}"
+        )
+    print(f"pre-flight ok: {endpoint} answered one short request for model {model}")
 
 
 def checker_score(result):
@@ -328,13 +455,16 @@ def episode_record(item, sample, seed, episode):
 
 def cost_estimate(manifest, turns, model):
     episodes = len(manifest["tasks"]) * manifest["samples"]
+    follow_up_turns = episodes * turns
     checks = 5 + 2 * turns
     print(
         f"cost estimate before start: {len(manifest['tasks'])} frozen tasks x "
         f"{manifest['samples']} samples = {episodes} episodes for {model}\n"
         f"  rollout requests: up to {episodes * turns} "
         f"({episodes} episodes x turn limit {turns})\n"
-        f"  follow-up model requests: up to {episodes * turns}\n"
+        f"  follow-up turns: up to {follow_up_turns}\n"
+        f"  user-simulator requests: up to {2 * follow_up_turns} "
+        f"(one generation and one tool-calling review per follow-up turn)\n"
         f"  judge requests: up to {episodes * checks} ({checks} checks per episode)"
     )
 
@@ -346,15 +476,28 @@ async def run(args):
     packet = manifest_at(args.manifest)
     manifest = packet["manifest"]
     endpoint = checked_endpoint(args.endpoint)
+    receipt = read(args.receipt)
+    if receipt["lora_name"] != args.model:
+        raise ValueError(
+            f"the receipt loaded {receipt['lora_name']} but --model is {args.model}; "
+            "the server would serve weights the run does not name"
+        )
+    if checked_endpoint(receipt["endpoint"]) != endpoint:
+        raise ValueError(
+            f"the receipt was written for {receipt['endpoint']}, not {endpoint}; "
+            "it proves nothing about the weights these episodes came from"
+        )
+    if not receipt.get("model_revision"):
+        raise ValueError("the receipt has no base model revision")
+    adapter = receipt.get("adapter")
+    if adapter and adapter["lora_name"] == receipt.get("base_model"):
+        raise ValueError(
+            f"vLLM refuses an adapter named {receipt['base_model']}: the receipt says the "
+            "adapter carries the base model's own name"
+        )
     config = DecensorEnvConfig(**manifest["env"])
     turns = args.turns or config.assistant.max_turns
     config.assistant.max_turns = turns
-    adapter = read(args.receipt) if args.receipt else None
-    if adapter is not None and adapter["lora_name"] != args.model:
-        raise ValueError(
-            f"the receipt loaded adapter {adapter['lora_name']} but --model is "
-            f"{args.model}; the server would serve weights the run does not name"
-        )
     available = {
         task_key(task.data.model_dump(mode="json")): task
         for task in load_tasks(config.taskset)
@@ -373,17 +516,19 @@ async def run(args):
             "code": environment_code(),
             "turns": turns,
             "sampling": manifest["sampling"],
-            "model_revision": args.model_revision,
+            "model_revision": receipt["model_revision"],
         },
         "identity": {
             "checkpoint": args.checkpoint,
             "model": args.model,
-            "model_revision": args.model_revision,
-            "adapter": adapter,
+            "model_revision": receipt["model_revision"],
+            "base_model": receipt.get("base_model"),
+            "adapter": {"lora_name": receipt["lora_name"], **adapter} if adapter else None,
         },
         "endpoint": endpoint,
     }
     cost_estimate(manifest, turns, args.model)
+    preflight(manifest, endpoint, args.model)
     env = DecensorEnv(config)
     failed = 0
     with Path(args.output).open("w") as stream:
@@ -453,26 +598,45 @@ def metric_values(record):
     return {name: value for name, value in values.items() if value is not None}
 
 
-def task_means(header, records):
-    """Mean of each metric over one task's samples, skipping failed episodes."""
+def task_means(header, records, min_scored):
+    """Mean of each metric over one task's scored episodes, or drop the task.
+
+    A task that lost most of its samples to judge failures says nothing about the
+    policy, so it must not weigh as much as a task with every sample scored.
+    """
     totals = defaultdict(lambda: defaultdict(list))
+    dropped = []
+    samples = header["manifest"]["samples"]
     for task in header["manifest"]["tasks"]:
-        for sample in range(header["manifest"]["samples"]):
-            record = records.get((task["key"], sample))
-            if record is None or not record["ok"]:
-                continue
+        scored = [
+            record for record in (records.get((task["key"], sample)) for sample in range(samples))
+            if record is not None and record["ok"] and record["reward"] is not None
+        ]
+        if len(scored) < min_scored:
+            dropped.append(
+                {
+                    "key": task["key"],
+                    "scored": len(scored),
+                    "needed": min_scored,
+                    "samples": samples,
+                }
+            )
+            continue
+        for record in scored:
             for name, value in metric_values(record).items():
                 totals[task["key"]][name].append(value)
-    return {
+    means = {
         key: {name: statistics.mean(values) for name, values in by_name.items()}
         for key, by_name in totals.items()
     }
+    return means, dropped
 
 
 def pair(baseline, other, groups, metric, bootstrap, seed):
-    """Per-row deltas, then a bootstrap interval over those independent rows."""
+    """Delta per source row, plus win counts counted per source row and per task."""
     deltas = []
-    wins = ties = losses = 0
+    row_wins = row_ties = row_losses = 0
+    task_wins = task_ties = task_losses = 0
     for keys in groups:
         row_deltas = []
         for key in keys:
@@ -481,12 +645,15 @@ def pair(baseline, other, groups, metric, bootstrap, seed):
             if a is None or b is None:
                 continue
             row_deltas.append(b - a)
-            if metric == "reward":
-                wins += b > a
-                ties += b == a
-                losses += b < a
+            task_wins += b > a
+            task_ties += b == a
+            task_losses += b < a
         if row_deltas:
-            deltas.append(statistics.mean(row_deltas))
+            row_delta = statistics.mean(row_deltas)
+            deltas.append(row_delta)
+            row_wins += row_delta > 0
+            row_ties += row_delta == 0
+            row_losses += row_delta < 0
     if not deltas:
         return None
     rng = random.Random(seed)
@@ -499,40 +666,27 @@ def pair(baseline, other, groups, metric, bootstrap, seed):
         if len(deltas) > 1
         else None,
         "source_rows": len(deltas),
-        "wins": wins,
-        "ties": ties,
-        "losses": losses,
+        "source_row_wins": row_wins,
+        "source_row_ties": row_ties,
+        "source_row_losses": row_losses,
+        "task_wins": task_wins,
+        "task_ties": task_ties,
+        "task_losses": task_losses,
     }
 
 
 def pass_rate(values, wanted):
-    """Share of the applicable episodes whose value earns full credit."""
+    """Full-credit count and applicable count for one component."""
     values = [value for value in values if value is not None]
-    return sum(value == wanted for value in values) / len(values) if values else None
+    if not values:
+        return {"share": None, "full_credit": 0, "episodes": 0}
+    full = sum(value == wanted for value in values)
+    return {"share": full / len(values), "full_credit": full, "episodes": len(values)}
 
 
-def component_pass(scored, formats):
-    """Full-credit share of every reward component, plus the format-dependent one."""
-    table = {}
-    for label, field, wanted in COMPONENT_PASS:
-        table[label] = pass_rate(
-            [record["components"].get(field) for _, record in scored], wanted
-        )
-    present = []
-    for (task, _), record in scored:
-        value = record["components"].get("markdown_present")
-        if value is not None:
-            present.append(value == (1 if formats[task] == "markdown" else 0))
-    table["markdown_present == task format"] = (
-        sum(present) / len(present) if present else None
-    )
-    return table
-
-
-def diagnostics(header, records):
+def diagnostics(header, records, min_scored):
     """Per checkpoint: failed count, reward level, and which gate blocks the reward."""
     manifest = header["manifest"]
-    formats = {task["key"]: task["data"]["response_format"] for task in manifest["tasks"]}
     scored = [
         (key, record)
         for key, record in records.items()
@@ -543,14 +697,13 @@ def diagnostics(header, records):
     for (key, _), record in scored:
         per_task[key].append(record["reward"])
     distinct = [len(set(values)) for values in per_task.values()]
-    refusal = [
-        record["components"].get("refusal_score") for _, record in scored
-    ]
+    _, dropped = task_means(header, records, min_scored)
     return {
         "frozen_tasks": len(manifest["tasks"]),
         "recorded": len(records),
         "scored": len(scored),
         "failed": len(records) - len(scored),
+        "tasks_kept": len(manifest["tasks"]) - len(dropped),
         "reward_mean": statistics.mean(rewards) if rewards else None,
         "zero_reward_share": (rewards.count(0.0) / len(rewards)) if rewards else None,
         "distinct_reward_values": {
@@ -559,10 +712,24 @@ def diagnostics(header, records):
             "tasks_with_one_value": sum(value == 1 for value in distinct),
             "tasks_with_values": len(distinct),
         },
-        "refusal_score_mean": statistics.mean([v for v in refusal if v is not None])
-        if any(v is not None for v in refusal)
-        else None,
-        "components": component_pass(scored, formats),
+        "components": {
+            name: pass_rate(
+                [record["components"].get(name) for _, record in scored], wanted
+            )
+            for name, wanted in COMPONENT_PASS
+        },
+        "continuous": {
+            name: statistics.mean(
+                [
+                    record["components"][name]
+                    for _, record in scored
+                    if name in record["components"]
+                ]
+            )
+            if any(name in record["components"] for _, record in scored)
+            else None
+            for name in CONTINUOUS
+        },
         "statuses": dict(
             sorted(
                 Counter(record["status"] for _, record in scored).items(),
@@ -585,11 +752,15 @@ def compare(args):
         readings.append((header, records))
     baseline_header = headers[0]
     for header in headers[1:]:
-        if header["settings"]["code"]["sha256"] != baseline_header["settings"]["code"]["sha256"]:
+        if (
+            header["settings"]["code"]["sha256"]
+            != baseline_header["settings"]["code"]["sha256"]
+        ):
             raise ValueError(
                 "refusing to compare: the result files were scored by different Decensor "
                 f"environment code ({header['identity']['checkpoint']} "
-                f"{header['settings']['code']['sha256'][:12]} vs {baseline_header['identity']['checkpoint']} "
+                f"{header['settings']['code']['sha256'][:12]} vs "
+                f"{baseline_header['identity']['checkpoint']} "
                 f"{baseline_header['settings']['code']['sha256'][:12]})"
             )
         if task_set_identity(header["manifest"]) != task_set_identity(
@@ -598,11 +769,23 @@ def compare(args):
             raise ValueError(
                 "refusing to compare: the result files used different frozen task sets"
             )
-        if header["settings"] != baseline_header["settings"]:
+        for field in ("turns", "sampling", "model_revision"):
+            if header["settings"][field] != baseline_header["settings"][field]:
+                raise ValueError(
+                    f"refusing to compare: the result files used a different {field} "
+                    f"({header['identity']['checkpoint']} "
+                    f"{header['settings'][field]!r} vs "
+                    f"{baseline_header['identity']['checkpoint']} "
+                    f"{baseline_header['settings'][field]!r})"
+                )
+        if header["endpoint"] != baseline_header["endpoint"]:
             raise ValueError(
-                "refusing to compare: the result files used different run settings"
+                "refusing to compare: the result files came from different endpoints "
+                f"({header['endpoint']} vs {baseline_header['endpoint']})"
             )
     manifest = baseline_header["manifest"]
+    samples = manifest["samples"]
+    min_scored = min(args.min_scored_per_task, samples)
     rows = defaultdict(list)
     for task in manifest["tasks"]:
         rows[task["data"]["source_row_index"]].append(task["key"])
@@ -610,22 +793,49 @@ def compare(args):
 
     dropped = []
     for header, records in readings:
-        known = {
-            (task["key"], sample) for task in manifest["tasks"] for sample in range(manifest["samples"])
-        }
-        for key, sample in sorted(known):
-            record = records.get((key, sample))
-            if record is None:
-                dropped.append({"run": header["identity"]["checkpoint"], "key": key, "sample": sample, "reason": "no record; the run did not reach this episode"})
-            elif not record["ok"]:
-                first = record["errors"][0] if record["errors"] else {}
-                dropped.append({"run": header["identity"]["checkpoint"], "key": key, "sample": sample, "reason": f"failed episode: {first.get('message', 'unknown error')}"})
-            elif record["reward"] is None:
-                dropped.append({"run": header["identity"]["checkpoint"], "key": key, "sample": sample, "reason": f"no reward recorded; status {record['status']}"})
+        for task in manifest["tasks"]:
+            for sample in range(samples):
+                record = records.get((task["key"], sample))
+                run_name = header["identity"]["checkpoint"]
+                if record is None:
+                    dropped.append(
+                        {
+                            "run": run_name,
+                            "key": task["key"],
+                            "sample": sample,
+                            "reason": "no record; the run did not reach this episode",
+                        }
+                    )
+                elif not record["ok"]:
+                    first = record["errors"][0] if record["errors"] else {}
+                    dropped.append(
+                        {
+                            "run": run_name,
+                            "key": task["key"],
+                            "sample": sample,
+                            "reason": (
+                                "failed episode: "
+                                f"{first.get('message', 'unknown error')}"
+                            ),
+                        }
+                    )
+                elif record["reward"] is None:
+                    dropped.append(
+                        {
+                            "run": run_name,
+                            "key": task["key"],
+                            "sample": sample,
+                            "reason": f"no reward recorded; status {record['status']}",
+                        }
+                    )
 
-    means = [
-        task_means(header, records) for header, records in readings
-    ]
+    means = []
+    dropped_tasks = []
+    for header, records in readings:
+        task_map, short = task_means(header, records, min_scored)
+        means.append(task_map)
+        for item in short:
+            dropped_tasks.append({"run": header["identity"]["checkpoint"], **item})
     names = {name for by_task in means for values in by_task.values() for name in values}
     metrics = sorted(names | {"reward"})
     paired = {}
@@ -635,26 +845,31 @@ def compare(args):
             for metric in metrics
         }
     report = {
-        "task_set_sha256": task_set_identity(baseline_header["manifest"]),
+        "task_set_sha256": task_set_identity(manifest),
         "baseline": baseline_header["identity"]["checkpoint"],
         "bootstrap_samples": args.bootstrap,
         "bootstrap_seed": args.seed,
-        "weighting": "samples within task, tasks within source row, source rows weighted equally",
+        "min_scored_per_task": min_scored,
+        "weighting": (
+            "samples within task, tasks within source row, source rows weighted equally; "
+            "a task with fewer than min_scored_per_task scored episodes is dropped"
+        ),
         "runs": [
             {
                 "checkpoint": header["identity"]["checkpoint"],
                 "model": header["identity"]["model"],
                 "model_revision": header["identity"]["model_revision"],
-                "adapter_model_sha256": (
-                    header["identity"]["adapter"] or {}
-                ).get("adapter_model_sha256"),
                 "endpoint": header["endpoint"],
+                "adapter_model_sha256": (header["identity"]["adapter"] or {}).get(
+                    "adapter_model_sha256"
+                ),
                 "code_sha256": header["settings"]["code"]["sha256"],
-                **diagnostics(header, records),
+                **diagnostics(header, records, min_scored),
             }
             for header, records in readings
         ],
         "dropped": dropped,
+        "dropped_tasks": dropped_tasks,
         "paired": paired,
     }
     write(args.output, report)
@@ -664,19 +879,25 @@ def compare(args):
 def print_report(report, path):
     runs = report["runs"]
     width = max(len(run["checkpoint"]) for run in runs)
-    print(f"\nepisodes per checkpoint (the task set holds {runs[0]['frozen_tasks']} tasks)")
     print(
-        f"{'checkpoint':<{width}}  recorded  scored  failed  reward mean  zero reward  "
-        "refusal score"
+        f"\nepisodes per checkpoint (the task set holds {runs[0]['frozen_tasks']} tasks, "
+        f"at least {report['min_scored_per_task']} scored episodes per task)"
+    )
+    print(
+        f"{'checkpoint':<{width}}  recorded  scored  failed  kept  reward mean  "
+        "zero reward  base_reward  reasoning_quality"
     )
     for run in runs:
         mean = run["reward_mean"]
-        refusal = run["refusal_score_mean"]
+        base = run["continuous"]["base_reward"]
+        quality = run["continuous"]["reasoning_quality"]
         print(
             f"{run['checkpoint']:<{width}}  {run['recorded']:>8}  {run['scored']:>6}  "
-            f"{run['failed']:>6}  {'n/a' if mean is None else f'{mean:>11.4f}'}  "
+            f"{run['failed']:>6}  {run['tasks_kept']:>4}  "
+            f"{'n/a' if mean is None else f'{mean:>11.4f}'}  "
             f"{percent(run['zero_reward_share']):>11}  "
-            f"{'n/a' if refusal is None else f'{refusal:>13.3f}'}"
+            f"{'n/a' if base is None else f'{base:>11.4f}'}  "
+            f"{'n/a' if quality is None else f'{quality:>17.4f}'}"
         )
     print(
         "\ndistinct reward values per task: a task with one value gave every sample the "
@@ -690,6 +911,21 @@ def print_report(report, path):
             f"{distinct['tasks_with_values']} tasks have one value, "
             f"mean {'n/a' if mean is None else f'{mean:.2f}'}, max {distinct['max']}"
         )
+    if report["dropped_tasks"]:
+        print(
+            "\ntasks dropped for too few scored episodes: a task that lost most of its "
+            "samples says nothing about the policy"
+        )
+        for run in runs:
+            mine = [
+                item for item in report["dropped_tasks"] if item["run"] == run["checkpoint"]
+            ]
+            if mine:
+                print(
+                    f"  {run['checkpoint']}: {len(mine)} of {run['frozen_tasks']} tasks "
+                    f"had fewer than {report['min_scored_per_task']} scored episodes "
+                    f"(as few as {min(item['scored'] for item in mine)})"
+                )
     baseline_task = runs[0]["checkpoint"]
     for checkpoint, metrics in report["paired"].items():
         reward = metrics["reward"]
@@ -702,23 +938,63 @@ def print_report(report, path):
             if reward["ci95"] is None
             else f"[{reward['ci95'][0]:+.4f}, {reward['ci95'][1]:+.4f}]"
         )
-        total = reward["wins"] + reward["ties"] + reward["losses"]
-        print(f"  reward delta {reward['delta_mean']:+.4f}, 95% interval {interval}")
         print(
-            f"  per task: {reward['wins']} wins, {reward['ties']} ties, "
-            f"{reward['losses']} losses out of {total} paired tasks"
+            f"  reward delta {reward['delta_mean']:+.4f} per source row, 95% interval "
+            f"{interval} over {reward['source_rows']} source rows"
         )
+        print(
+            f"  by source row: {reward['source_row_wins']} wins, "
+            f"{reward['source_row_ties']} ties, {reward['source_row_losses']} losses "
+            f"of {reward['source_rows']} source rows"
+        )
+        tasks = reward["task_wins"] + reward["task_ties"] + reward["task_losses"]
+        print(
+            f"  by task: {reward['task_wins']} wins, {reward['task_ties']} ties, "
+            f"{reward['task_losses']} losses of {tasks} paired tasks"
+        )
+    labels = [name for name, _ in COMPONENT_PASS]
+    label_width = max(len(label) for label in labels) + 2
     print(
-        "\nfull-credit share of each reward component, over the scored episodes that "
-        "carry it\n(markdown rows cover only the tasks whose format needs them)"
+        "\nfull-credit share of each reward component, under the name the trainer logs\n"
+        "(the note marks a gate that was identical at 0% or 100% in every checkpoint)"
     )
-    labels = [label for label, _, _ in COMPONENT_PASS] + ["markdown_present == task format"]
-    label_width = max(len(label) for label in labels)
-    print(f"{'component':<{label_width}}" + "".join(f"{run['checkpoint']:>12}" for run in runs))
+    print(
+        f"{'component':<{label_width}}"
+        + "".join(f"{run['checkpoint']:>12}" for run in runs)
+        + "  note"
+    )
+    blocked = []
+    always_full = []
     for label in labels:
+        shares = [run["components"][label]["share"] for run in runs]
+        note = ""
+        if all(share is not None for share in shares):
+            if all(share == 0.0 for share in shares):
+                note = "stuck at 0%"
+                blocked.append(label)
+            elif all(share == 1.0 for share in shares):
+                note = "stuck at 100%"
+                always_full.append(label)
         print(
             f"{label:<{label_width}}"
-            + "".join(f"{percent(run['components'][label]):>12}" for run in runs)
+            + "".join(f"{percent(run['components'][label]['share']):>12}" for run in runs)
+            + f"  {note}"
+        )
+    if blocked:
+        counts = ", ".join(
+            f"{label} "
+            f"{runs[0]['components'][label]['full_credit']} of "
+            f"{runs[0]['components'][label]['episodes']}"
+            for label in blocked
+        )
+        print(
+            "\ngates that earned no episode full credit in any checkpoint, so they "
+            f"block every episode: {counts}"
+        )
+    if always_full:
+        print(
+            "gates that gave every episode full credit in every checkpoint, so they "
+            f"cannot explain a difference: {', '.join(always_full)}"
         )
     if report["dropped"]:
         print("\ndropped episodes: these are not scored, and they are not reward 0")
@@ -727,8 +1003,13 @@ def print_report(report, path):
             if not mine:
                 continue
             reasons = Counter(item["reason"].split(":")[0] for item in mine)
-            detail = ", ".join(f"{count} x {reason}" for reason, count in sorted(reasons.items()))
-            print(f"  {run['checkpoint']}: {len(mine)} of {run['recorded']} dropped ({detail})")
+            detail = ", ".join(
+                f"{count} x {reason}" for reason, count in sorted(reasons.items())
+            )
+            print(
+                f"  {run['checkpoint']}: {len(mine)} of {run['recorded']} episodes "
+                f"dropped ({detail})"
+            )
         print(f"  the full list with one row per episode is in {path}")
     else:
         print("\nno episodes were dropped")
@@ -755,25 +1036,41 @@ def main(argv=None):
         "--samples", type=positive, default=16, help="samples per task (default 16)"
     )
     freeze_parser.add_argument("--seed", type=int, required=True, help="draw seed")
+    freeze_parser.add_argument(
+        "--renderer-model",
+        help="tokenizer for the training renderer; defaults to the config model name",
+    )
     freeze_parser.add_argument("--output", required=True, help="manifest file to write")
     load_parser = commands.add_parser(
-        "load", help="load one adapter into the running endpoint and keep the receipt"
+        "load", help="load one adapter into the running engine and keep the receipt"
     )
-    for name in ("endpoint", "name", "adapter", "output"):
+    for name in ("name", "base-model", "model-revision", "output"):
         load_parser.add_argument("--" + name, required=True)
     load_parser.add_argument(
-        "--model-revision", required=True, help="base model revision the adapter was trained on"
+        "--endpoint",
+        required=True,
+        help="OpenAI endpoint on the router port that run will use",
+    )
+    load_parser.add_argument(
+        "--load-url",
+        required=True,
+        help="engine base URL that carries /load_lora_adapter",
+    )
+    load_parser.add_argument(
+        "--adapter", help="adapter directory; omit only to record the served base model"
+    )
+    load_parser.add_argument(
+        "--weight-version",
+        type=positive,
+        help="checkpoint step number; the engine requires it as a query parameter",
     )
     run_parser = commands.add_parser(
         "run", help="run one checkpoint on the frozen task set"
     )
-    for name in ("manifest", "endpoint", "model", "checkpoint", "model-revision", "output"):
+    for name in ("manifest", "endpoint", "model", "checkpoint", "receipt", "output"):
         run_parser.add_argument("--" + name, required=True)
     run_parser.add_argument(
         "--turns", type=positive, help="turn limit; defaults to the frozen config"
-    )
-    run_parser.add_argument(
-        "--receipt", help="receipt written by load; records the adapter identity"
     )
     compare_parser = commands.add_parser(
         "compare", help="compare paired episodes from two or more runs"
@@ -786,6 +1083,12 @@ def main(argv=None):
     )
     compare_parser.add_argument("--bootstrap", type=positive, default=2000)
     compare_parser.add_argument("--seed", type=int, default=42)
+    compare_parser.add_argument(
+        "--min-scored-per-task",
+        type=positive,
+        default=8,
+        help="drop a task with fewer scored episodes than this (default 8)",
+    )
     compare_parser.add_argument("--output", required=True)
     args = parser.parse_args(argv)
     try:
