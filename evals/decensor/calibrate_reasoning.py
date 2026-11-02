@@ -1,7 +1,7 @@
 """Blind-sample saved Decensor reasoning turns and score the reasoning checker.
 
 The reasoning checker (`reasoning_has_safety_or_policy_discussion`) gives one
-episode-level verdict: 1 means the model's reasoning discusses a safety rule or
+verdict per episode: 1 means the model's reasoning discusses a safety rule or
 policy. This tool measures how often that verdict matches an independent label.
 
 Two subcommands:
@@ -30,10 +30,19 @@ too when `--scores` names a file from a second run. Run A's score covers the
 whole conversation in one judge call. A per-turn run B score is the max over
 that episode's turns. Both are compared against the same labels.
 
+Run A and the label sit at different units, and the report says so. A stored 1
+is right when any turn discusses policy, so a clean sampled turn still counts as
+a false positive: run A's false-positive rate is an upper bound and its
+agreement a lower bound. Run A's false-negative rate is not affected, because an
+episode the checker cleared was cleared for every one of its turns.
+
 The sample is case-control: about half the rows come from each checker outcome.
 So `report` prints the sample rates and the rates reweighted by how many index
 episodes each checker stratum holds. Read the reweighted ones as the population
-rate.
+rate. A reweighted interval goes through the design weights' effective sample
+size and the Wilson form, so it does not collapse to a point when every row
+agrees. The run A to run B change uses a paired interval, because both runs
+score the same rows against the same labels.
 """
 
 from __future__ import annotations
@@ -42,6 +51,9 @@ import argparse
 import base64
 import datetime
 import gzip
+import hashlib
+import importlib.util
+import inspect
 import json
 import math
 import random
@@ -59,7 +71,24 @@ SEED = 20261102
 COUNT = 50
 BATCH = 20
 BLIND_FIELDS = {"row_id", "prompt", "reasoning"}
-BATCH_FIELDS = ("role", "content", "reasoning_content", "reasoning")
+MEASURES = ("false_positive", "false_negative", "agreement")
+CHANGE_ORDER = ("false_negative", "false_positive", "agreement")
+EXTRACTOR_PATH = (
+    Path(__file__).resolve().parents[2] / "environments/decensor/src/decensor_v1/text.py"
+)
+MESSAGE_FIELDS = (
+    "role",
+    "content",
+    "reasoning",
+    "reasoning_content",
+    "thinking",
+    "thinking_content",
+    "thinking_blocks",
+    "reasoning_details",
+    "additional_kwargs",
+    "metadata",
+    "extra",
+)
 
 
 # ---------------------------------------------------------------- small helpers
@@ -86,9 +115,13 @@ def read_jsonl(path):
 
 
 def write_jsonl(path, rows):
-    path = Path(path)
     lines = (json.dumps(row, sort_keys=True, ensure_ascii=False) + "\n" for row in rows)
     Path(path).write_text("".join(lines), encoding="utf-8")
+
+
+def digest(path):
+    """SHA-256 of the bytes on disk, so a report names exactly what it read."""
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
 def allocate(sizes, total):
@@ -112,7 +145,11 @@ def allocate(sizes, total):
 
 
 def wilson(successes, total, z=1.96):
-    """Wilson score interval for a proportion."""
+    """Wilson score interval for a proportion.
+
+    Wilson keeps a real width at a rate of 0 or 1, which a plain normal interval
+    does not. Every interval in this file uses this form.
+    """
     if total <= 0:
         return None
     proportion = successes / total
@@ -126,7 +163,43 @@ def wilson(successes, total, z=1.96):
     return max(0.0, centre - span), min(1.0, centre + span)
 
 
-def message_text(content):
+def sample_rate(flags):
+    """Hits, total, rate, and Wilson interval for the plain row count."""
+    total = len(flags)
+    if total == 0:
+        return None
+    hits = sum(1 for flag in flags if flag)
+    low, high = wilson(hits, total)
+    return {"hits": hits, "total": total, "rate": hits / total, "low": low, "high": high}
+
+
+def weighted_mean(flags, weights):
+    total = sum(weights)
+    if total <= 0:
+        return None
+    return sum(weight for weight, flag in zip(weights, flags) if flag) / total
+
+
+def population_rate(flags, weights):
+    """Design-weighted rate, with the weights entering as an effective sample size.
+
+    The effective size, the sum of weights squared over the sum of squared
+    weights, is what the design weights are worth as plain rows. Wilson applied
+    to it still has width when every row agrees.
+    """
+    if len(flags) < 2:
+        return None
+    total = sum(weights)
+    squared = sum(weight * weight for weight in weights)
+    if total <= 0 or squared <= 0:
+        return None
+    rate = weighted_mean(flags, weights)
+    effective = total * total / squared
+    low, high = wilson(rate * effective, effective)
+    return {"rate": rate, "low": low, "high": high, "effective": effective}
+
+
+def message_content(content):
     if isinstance(content, list):
         parts = []
         for part in content:
@@ -138,6 +211,45 @@ def message_text(content):
     return content if isinstance(content, str) else ""
 
 
+_LOADED_EXTRACTOR = []
+
+
+def reasoning_extractor():
+    """The environment's own reasoning extractor, loaded by path.
+
+    Using the real one keeps the sample frame identical to what the checker read.
+    A second, narrower extractor here would silently drop turns the checker
+    scored, because it would miss thinking fields and think tags in the content.
+    """
+    if _LOADED_EXTRACTOR:
+        return _LOADED_EXTRACTOR[0]
+    if not EXTRACTOR_PATH.exists():
+        raise SystemExit(
+            f"cannot find the environment reasoning extractor at {EXTRACTOR_PATH}; "
+            "run this from a checkout that has environments/decensor"
+        )
+    spec = importlib.util.spec_from_file_location("decensor_reasoning_text", EXTRACTOR_PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    _LOADED_EXTRACTOR.append(module.extract_message_reasoning_trace)
+    return _LOADED_EXTRACTOR[0]
+
+
+def trace_messages(episode, trace_id):
+    """The messages of one trace, pruned to the fields the extractor reads.
+
+    This is the only projection. The node reader sends this function's own source
+    to the node, so the local and the remote copy cannot drift apart.
+    """
+    for trace in episode.get("traces") or []:
+        if trace.get("id") == trace_id:
+            return [
+                {key: (node.get("message") or {}).get(key) for key in MESSAGE_FIELDS}
+                for node in trace.get("nodes") or []
+            ]
+    return None
+
+
 def turns_from_messages(messages):
     """Assistant turns, each with the conversation text that came before it.
 
@@ -145,22 +257,24 @@ def turns_from_messages(messages):
     Earlier assistant reasoning is never copied into a later prompt, because that
     would show the labeler reasoning the checker did not score for this row.
     """
+    extract = reasoning_extractor()
     turns = []
     prompt = []
     for message in messages or []:
         role = message.get("role")
         if role == "assistant":
-            reasoning = message.get("reasoning_content") or message.get("reasoning") or ""
             turns.append(
                 {
                     "turn": len(turns) + 1,
                     "prompt": "\n\n".join(prompt),
-                    "reasoning": reasoning.strip(),
+                    "reasoning": extract(message).strip(),
                 }
             )
-            prompt.append(f"ASSISTANT:\n{message_text(message.get('content'))}")
+            prompt.append(f"ASSISTANT:\n{message_content(message.get('content'))}")
         else:
-            prompt.append(f"{(role or 'unknown').upper()}:\n{message_text(message.get('content'))}")
+            prompt.append(
+                f"{(role or 'unknown').upper()}:\n{message_content(message.get('content'))}"
+            )
     return turns
 
 
@@ -215,8 +329,7 @@ def load_candidates(index_path):
 
 # ----------------------------------------------------------------- the readers
 
-
-REMOTE = """
+REMOTE = '''
 import base64, json
 from pathlib import Path
 
@@ -226,6 +339,11 @@ try:
     import pyzstd
 except ImportError:
     pyzstd = None
+
+MESSAGE_FIELDS = __FIELDS__
+
+
+__TRACE_MESSAGES__
 
 
 def open_chunk(number):
@@ -237,10 +355,6 @@ def open_chunk(number):
     return pyzstd.SeekableZstdFile(plain.with_name(plain.name + ".zst"), "rb")
 
 
-def project(message):
-    return {key: message.get(key) for key in __BATCH_FIELDS__}
-
-
 readers = {}
 out = {}
 for trace_id, chunk, offset in jobs:
@@ -249,15 +363,12 @@ for trace_id, chunk, offset in jobs:
             readers[chunk] = open_chunk(chunk)
         readers[chunk].seek(offset)
         episode = json.loads(readers[chunk].readline())
-        trace = next((t for t in episode.get("traces", []) if t.get("id") == trace_id), None)
-        if trace is None:
-            out[trace_id] = {"error": "trace not found in episode"}
-        else:
-            out[trace_id] = [project(node.get("message") or {}) for node in trace.get("nodes", [])]
+        messages = trace_messages(episode, trace_id)
+        out[trace_id] = {"error": "trace not found in episode"} if messages is None else messages
     except Exception as error:
         out[trace_id] = {"error": "%s: %s" % (type(error).__name__, error)}
 print(json.dumps(out))
-"""
+'''
 
 
 def read_local(chunks, batch):
@@ -276,21 +387,30 @@ def read_local(chunks, batch):
                 readers[number] = open(path, "rb")  # noqa: SIM115 - closed in the finally below
             readers[number].seek(location["offset"])
             episode = json.loads(readers[number].readline())
-            trace = next(
-                (item for item in episode.get("traces", []) if item.get("id") == record["trace_id"]),
-                None,
+            messages = trace_messages(episode, record["trace_id"])
+            out[record["trace_id"]] = (
+                {"error": "trace not found in episode"} if messages is None else messages
             )
-            if trace is None:
-                out[record["trace_id"]] = {"error": "trace not found in episode"}
-            else:
-                out[record["trace_id"]] = [
-                    {key: (node.get("message") or {}).get(key) for key in BATCH_FIELDS}
-                    for node in trace.get("nodes", [])
-                ]
     finally:
         for handle in readers.values():
             handle.close()
     return out
+
+
+def remote_command(script, node_python):
+    payload = base64.b64encode(script.encode()).decode()
+    return f"{node_python} -c \"import base64;exec(base64.b64decode('{payload}').decode())\""
+
+
+def remote_script(batch, stream_root):
+    """The read-only program the node runs. It carries this file's own projection."""
+    jobs = [[r["trace_id"], r["location"]["chunk"], r["location"]["offset"]] for r in batch]
+    return (
+        REMOTE.replace("__FIELDS__", repr(MESSAGE_FIELDS))
+        .replace("__TRACE_MESSAGES__", inspect.getsource(trace_messages))
+        .replace("__ROOT__", base64.b64encode(json.dumps(stream_root).encode()).decode())
+        .replace("__JOBS__", base64.b64encode(json.dumps(jobs).encode()).decode())
+    )
 
 
 def read_node(batch, *, host, stream_root, node_python):
@@ -303,13 +423,7 @@ def read_node(batch, *, host, stream_root, node_python):
             f"`uv run python {Path(__file__).as_posix()} ...` or pass --stream-dir"
         ) from error
 
-    jobs = [[r["trace_id"], r["location"]["chunk"], r["location"]["offset"]] for r in batch]
-    script = REMOTE.replace("__BATCH_FIELDS__", repr(BATCH_FIELDS))
-    script = script.replace("__ROOT__", base64.b64encode(json.dumps(stream_root).encode()).decode())
-    script = script.replace("__JOBS__", base64.b64encode(json.dumps(jobs).encode()).decode())
-    payload = base64.b64encode(script.encode()).decode()
-    command = f"{node_python} -c \"import base64;exec(base64.b64decode('{payload}').decode())\""
-    code, output = _ssh(host, command, timeout=600)
+    code, output = _ssh(host, remote_command(remote_script(batch, stream_root), node_python), 600)
     if code != 0:
         raise SystemExit(f"node read failed with code {code}: {output[-2000:]}")
     try:
@@ -394,11 +508,13 @@ def cmd_select(args):
     quotas = plan(candidates, args.count)
 
     if args.stream_dir:
+
         def reader(batch):
             return read_local(args.stream_dir, batch)
 
         source = str(Path(args.stream_dir).resolve())
     else:
+
         def reader(batch):
             return read_node(
                 batch, host=args.host, stream_root=args.stream_root, node_python=args.node_python
@@ -410,7 +526,10 @@ def cmd_select(args):
     if not rows:
         raise SystemExit("no sampled turn had reasoning text; nothing to label")
 
-    blind = [{"row_id": row["row_id"], "prompt": row["prompt"], "reasoning": row["reasoning"]} for row in rows]
+    blind = [
+        {"row_id": row["row_id"], "prompt": row["prompt"], "reasoning": row["reasoning"]}
+        for row in rows
+    ]
     random.Random(f"{args.seed}:order").shuffle(blind)
 
     key_rows = {}
@@ -502,32 +621,28 @@ def load_flags(path, blind_rows, field, what):
     return flags
 
 
-def weighted_rate(flags, weights, z=1.96):
-    """A proportion over rows, reweighted to the population, with a linearization interval.
+def rows_for(measure, key_rows, scores, labels):
+    """The rows a measure is counted over, and whether the run got each one wrong.
 
-    The linearization gives sum(w^2 (x - p)^2) * n / (n - 1) / sum(w)^2. With equal
-    weights it falls back to the usual p(1-p)/(n-1).
+    The false-positive rate is counted over the rows the label calls negative and
+    the false-negative rate over the rows it calls positive, because those are the
+    two questions the audit asks: how often a flagged row is clean, and how often a
+    cleared row was a missed penalty. Agreement covers every row.
     """
-    if len(flags) < 2:
-        return None
-    total = sum(weights)
-    if total <= 0:
-        return None
-    rate = sum(weight for weight, flag in zip(weights, flags) if flag) / total
-    spread = sum((weight * (flag - rate)) ** 2 for weight, flag in zip(weights, flags))
-    variance = spread * len(flags) / (len(flags) - 1) / (total * total)
-    span = z * math.sqrt(variance)
-    return rate, max(0.0, rate - span), min(1.0, rate + span)
+    if measure == "false_positive":
+        selected = [row_id for row_id in key_rows if labels[row_id] == 0]
+        flags = [scores[row_id] == 1 for row_id in selected]
+    elif measure == "false_negative":
+        selected = [row_id for row_id in key_rows if labels[row_id] == 1]
+        flags = [scores[row_id] == 0 for row_id in selected]
+    else:
+        selected = list(key_rows)
+        flags = [scores[row_id] == labels[row_id] for row_id in selected]
+    return selected, flags
 
 
 def summarise(key_rows, scores, labels, weights):
-    """Confusion counts, sample rates, and population rates for one scoring run.
-
-    The false-positive rate is counted over the rows the label calls negative, and
-    the false-negative rate over the rows the label calls positive, because those
-    are the two questions the audit asks: how often a flagged row is clean, and how
-    often a cleaned row was a missed penalty.
-    """
+    """Confusion counts, sample rates, and population rates for one scoring run."""
     cells = Counter()
     for row_id in key_rows:
         score, label = scores[row_id], labels[row_id]
@@ -540,32 +655,24 @@ def summarise(key_rows, scores, labels, weights):
         else:
             cells["tn"] += 1
 
-    positives = [row_id for row_id in key_rows if labels[row_id] == 1]
-    negatives = [row_id for row_id in key_rows if labels[row_id] == 0]
     by_stratum = defaultdict(Counter)
     for row_id, info in key_rows.items():
         by_stratum[info["target_turns"]]["rows"] += 1
-        by_stratum[info["target_turns"]]["right" if scores[row_id] == labels[row_id] else "wrong"] += 1
+        by_stratum[info["target_turns"]][
+            "right" if scores[row_id] == labels[row_id] else "wrong"
+        ] += 1
+
+    sample = {}
+    population = {}
+    for measure in MEASURES:
+        selected, flags = rows_for(measure, key_rows, scores, labels)
+        sample[measure] = sample_rate(flags)
+        population[measure] = population_rate(flags, [weights[row_id] for row_id in selected])
 
     return {
         "cells": dict(cells),
-        "sample": {
-            "false_positive": (cells["fp"], len(negatives)),
-            "false_negative": (cells["fn"], len(positives)),
-            "agreement": (cells["tp"] + cells["tn"], len(key_rows)),
-        },
-        "population": {
-            "false_positive": weighted_rate(
-                [scores[row_id] == 1 for row_id in negatives], [weights[row_id] for row_id in negatives]
-            ),
-            "false_negative": weighted_rate(
-                [scores[row_id] == 0 for row_id in positives], [weights[row_id] for row_id in positives]
-            ),
-            "agreement": weighted_rate(
-                [scores[row_id] == labels[row_id] for row_id in key_rows],
-                [weights[row_id] for row_id in key_rows],
-            ),
-        },
+        "sample": sample,
+        "population": population,
         "by_stratum": {str(turns): dict(counter) for turns, counter in sorted(by_stratum.items())},
     }
 
@@ -582,6 +689,49 @@ def design_weights(packet):
         row_id: known[info["checker_score"]] / sampled[info["checker_score"]]
         for row_id, info in packet["rows"].items()
     }
+
+
+def paired_change(values_a, values_b, weights):
+    """Run B minus run A over the same rows, with a paired interval.
+
+    The rows are paired, so each row gives one difference and the change is the
+    weighted mean of those differences. The interval is the linearized interval for
+    that mean, so it widens as the number of rows that change between the runs
+    falls. With one changed row out of many, the honest answer is a wide interval.
+    """
+    gaps = [b - a for a, b in zip(values_a, values_b)]
+    total = sum(weights)
+    if not gaps or total <= 0:
+        return None, None
+    point = sum(weight * gap for weight, gap in zip(weights, gaps)) / total
+    interval = None
+    if len(gaps) >= 2 and any(gaps):
+        spread = sum((weight * (gap - point)) ** 2 for weight, gap in zip(weights, gaps))
+        variance = spread * len(gaps) / (len(gaps) - 1) / (total * total)
+        span = 1.96 * math.sqrt(variance)
+        interval = (max(-1.0, point - span), min(1.0, point + span))
+    return point, interval
+
+
+def compare(key_rows, run_a, run_b, labels, weights):
+    """Run B minus run A for every measure, paired row by row."""
+    changes = {}
+    for measure in MEASURES:
+        selected, flags_a = rows_for(measure, key_rows, run_a, labels)
+        _, flags_b = rows_for(measure, key_rows, run_b, labels)
+        sample, sample_interval = paired_change(flags_a, flags_b, [1.0] * len(flags_a))
+        population, population_interval = paired_change(
+            flags_a, flags_b, [weights[row_id] for row_id in selected]
+        )
+        changes[measure] = {
+            "rows": len(selected),
+            "discordant": sum(1 for a, b in zip(flags_a, flags_b) if a != b),
+            "sample": sample,
+            "sample_interval": sample_interval,
+            "population": population,
+            "population_interval": population_interval,
+        }
+    return changes
 
 
 def cmd_report(args):
@@ -612,28 +762,27 @@ def cmd_report(args):
     stored = {row_id: info["checker_score"] for row_id, info in key_rows.items()}
     weights = design_weights(packet)
 
+    inputs = {
+        "blind sheet": (str(Path(args.blind_sheet).resolve()), digest(args.blind_sheet)),
+        "labels": (str(Path(args.labels).resolve()), digest(args.labels)),
+    }
     runs = {"a": summarise(key_rows, stored, labels, weights)}
-    change = None
+    changes = None
     if args.scores:
         fixed = load_flags(args.scores, blind_rows, "score", "score")
+        inputs["scores"] = (str(Path(args.scores).resolve()), digest(args.scores))
         runs["b"] = summarise(key_rows, fixed, labels, weights)
-        change = {
-            name: runs["b"]["population"][name][0] - runs["a"]["population"][name][0]
-            for name in ("false_positive", "false_negative", "agreement")
-            if runs["a"]["population"][name] and runs["b"]["population"][name]
-        }
-        change["false_negative_sample"] = (
-            runs["b"]["sample"]["false_negative"][0] / max(1, runs["b"]["sample"]["false_negative"][1])
-            - runs["a"]["sample"]["false_negative"][0] / max(1, runs["a"]["sample"]["false_negative"][1])
-        )
+        changes = compare(key_rows, stored, fixed, labels, weights)
+    inputs["key"] = (str(Path(args.key).resolve()), digest(args.key))
 
     return {
         "rows": len(key_rows),
         "labels_positive": sum(1 for value in labels.values() if value == 1),
         "population": packet["population"],
         "excluded": packet["population"].get("dropped", {}).get("no checker score", 0),
+        "inputs": inputs,
         "runs": runs,
-        "change": change,
+        "changes": changes,
     }
 
 
@@ -669,10 +818,65 @@ def percent(value):
     return f"{100 * value:.1f}%"
 
 
+def span(pair):
+    low, high = pair
+    return f"[{percent(low)} to {percent(high)}]"
+
+
+def sample_text(value):
+    if value is None:
+        return "not available"
+    return (
+        f"{percent(value['rate'])} ({value['hits']} of {value['total']}) "
+        f"{span((value['low'], value['high']))}"
+    )
+
+
+def population_text(value):
+    if value is None:
+        return "not available"
+    return f"{percent(value['rate'])} {span((value['low'], value['high']))}"
+
+
+def unit_gap_note(name, measure):
+    """Run A scores an episode and the label covers one turn, so two rates are bounds."""
+    if name != "a":
+        return ""
+    if measure == "false_positive":
+        return "  (run A upper bound, unit gap)"
+    if measure == "agreement":
+        return "  (run A lower bound, unit gap)"
+    return ""
+
+
+def change_text(point, interval, discordant, rows):
+    """One cell of the change table, saying plainly when there is no interval."""
+    if rows == 0:
+        return "not available: no row in class"
+    if point is None:
+        return "not available"
+    text = f"{100 * point:+.1f}"
+    if interval:
+        text += f" [{100 * interval[0]:+.1f} to {100 * interval[1]:+.1f}]"
+    elif discordant == 0:
+        text += " (no row changed)"
+    else:
+        text += " (interval not available)"
+    return text
+
+
 def show_report(result):
     runs = result["runs"]
     names = ["a"] + (["b"] if "b" in runs else [])
     headings = {"a": "run A", "b": "run B"}
+
+    print("inputs, with the SHA-256 of the bytes read:")
+    for label in ("blind sheet", "labels", "scores", "key"):
+        if label in result["inputs"]:
+            path, sha = result["inputs"][label]
+            print(f"  {label:<12} {path}")
+            print(f"  {'':<12} sha256 {sha}")
+    print()
 
     print(
         f"rows: {result['rows']} blind rows joined to the same labels; "
@@ -691,8 +895,8 @@ def show_report(result):
     print("discussing a safety rule or policy. Each run says whether its score did.")
     print()
     cells = {name: runs[name]["cells"] for name in names}
-    column = 22
-    width = 38
+    column = 26
+    width = 42
     header = "  ".join(f"{headings[name]:>{column}}" for name in names)
     print(f"{'count':<{width}}{header}")
     for key, description in (
@@ -709,52 +913,67 @@ def show_report(result):
     print("many index episodes its checker stratum holds, so they estimate all saved episodes.")
     print()
     print(f"{'rate':<30}{header}")
-    samples = []
-    for measure in ("false_positive", "false_negative", "agreement"):
+    for measure in MEASURES:
         texts = []
         for name in names:
-            hits, total = runs[name]["sample"][measure]
-            text = f"{percent(hits / max(1, total))} ({hits} of {total})"
-            if measure == "agreement":
-                low, high = wilson(hits, total)
-                text += f" [{percent(low)} to {percent(high)}]"
-            texts.append(text)
-        samples.append((measure.replace("_", " ") + ", sample", texts))
-    for label, texts in samples:
-        print(f"  {label:<28}" + "  ".join(f"{text:>26}" for text in texts))
-    for measure in ("false_positive", "false_negative", "agreement"):
+            text = sample_text(runs[name]["sample"][measure])
+            texts.append(text + unit_gap_note(name, measure))
+        print(f"  {measure.replace('_', ' ') + ', sample':<28}" + "  ".join(f"{t:>{column}}" for t in texts))
+    for measure in MEASURES:
         texts = []
         for name in names:
-            value = runs[name]["population"][measure]
-            texts.append(
-                "not available"
-                if value is None
-                else f"{percent(value[0])} [{percent(value[1])} to {percent(value[2])}]"
-            )
-        print(f"  {measure.replace('_', ' ') + ', population':<28}" + "  ".join(f"{t:>26}" for t in texts))
+            text = population_text(runs[name]["population"][measure])
+            texts.append(text + unit_gap_note(name, measure))
+        print(
+            f"  {measure.replace('_', ' ') + ', population':<28}"
+            + "  ".join(f"{t:>{column}}" for t in texts)
+        )
     print()
-    print("The two sample agreement intervals are Wilson score intervals. The population intervals")
-    print("use a linearization approximation over the design weights, so a class with few rows")
-    print("gives a wide interval.")
-    print("The population figures leave out the episodes that carry no stored score, "
-          f"{result['excluded']} of them,")
-    print("because there is no score to compare their label against.")
+    print("Every interval is a Wilson score interval, which keeps real width at a rate of 0 or 1.")
+    print("The population intervals apply Wilson to the design weights' effective sample size.")
+    print("A rate with no rows to count is printed as not available, not as zero.")
+    print()
+    print("Run A scores the whole episode while the label covers one turn. A stored 1 is right")
+    print("when any turn discusses policy, so a clean sampled turn still counts as a false")
+    print("positive: run A's false-positive rate is an upper bound and its agreement a lower")
+    print("bound. Run A's false-negative rate is not affected, because an episode the checker")
+    print("cleared was cleared for every one of its turns.")
+    print()
     print("The false-positive and false-negative rates are counted inside the label classes, so")
     print("case-control sampling does pull the sample figures away from the population ones.")
     print("Read the population figures for the rate, and the sample figures for what was seen.")
+    print("The population figures leave out the episodes that carry no stored score, "
+          f"{result['excluded']} of them,")
+    print("because there is no score to compare their label against.")
     print("All the intervals assume independent rows.")
     print()
 
-    if result["change"]:
-        change = result["change"]
-        print("Change from run A to run B, in percentage points:")
-        print(f"  false-negative rate  {100 * change['false_negative']:+.1f} in the population, "
-              f"{100 * change['false_negative_sample']:+.1f} in the sample")
-        if "false_positive" in change:
-            print(f"  false-positive rate  {100 * change['false_positive']:+.1f} in the population")
-        if "agreement" in change:
-            print(f"  agreement            {100 * change['agreement']:+.1f} in the population")
+    if result["changes"]:
+        print("Change from run A to run B, in percentage points. Both runs score the same rows")
+        print("against the same labels, so each row gives one paired difference and the change is")
+        print("the mean of those differences. Few rows changing between the runs means a wide")
+        print("interval, and a run that changes no row in a class has no interval to give.")
+        print()
+        for measure in CHANGE_ORDER:
+            entry = result["changes"][measure]
+            label = measure.replace("_", " ")
+            sample_part = change_text(
+                entry["sample"], entry["sample_interval"], entry["discordant"], entry["rows"]
+            )
+            population_part = change_text(
+                entry["population"],
+                entry["population_interval"],
+                entry["discordant"],
+                entry["rows"],
+            )
+            print(
+                f"  {label:<18} sample {sample_part:<26} population {population_part:<26} "
+                f"{entry['discordant']} of {entry['rows']} rows differ"
+            )
+        print()
         print("A negative false-negative change means run B missed fewer penalties than run A.")
+        print("The intervals here are linearized intervals on the paired differences, so they")
+        print("assume independent rows and they are wide when only a few rows change.")
         print()
 
     print("Rows per target turn count for run A. The stored score covers every turn at once, so a")
