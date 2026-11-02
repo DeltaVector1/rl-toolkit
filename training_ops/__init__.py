@@ -592,12 +592,20 @@ class Refused(RuntimeError):
 # ------------------------------------------------------------------ plumbing
 
 
+def _host_settings(host: str) -> dict:
+    """Return the settings the SSH resolver uses for one host."""
+    settings = nodes.get("single_node", {}).get(host)
+    if isinstance(settings, dict):
+        return settings
+    fallback = inference_settings.get(host)
+    return fallback if isinstance(fallback, dict) else {}
+
+
 def _check_host(host: str) -> str:
     for bad in blocked_hosts:
         if re.search(rf"\b{re.escape(bad)}\b", host):
             raise Refused(f"{bad} is off limits. The owner said so with no exception.")
-    settings = nodes.get("single_node", {}).get(host)
-    address = settings.get("ssh_host") if isinstance(settings, dict) else None
+    address = _host_settings(host).get("ssh_host")
     if isinstance(address, str):
         for bad in blocked_hosts:
             if re.search(rf"\b{re.escape(bad)}\b", address):
@@ -633,7 +641,7 @@ def _native_path(host: str, settings: dict, key: str) -> str:
 def _ssh_destination(host: str) -> tuple[list[str], list[str], str]:
     """Return SSH options, SCP options, and the configured destination."""
     _check_host(host)
-    settings = nodes.get("single_node", {}).get(host, inference_settings.get(host, {}))
+    settings = _host_settings(host)
     address = settings.get("ssh_host")
     if address is None:
         return [], [], host
@@ -6888,19 +6896,49 @@ def _validate_post_update_qualification_reference(
     return reference
 
 
+def _confined_root(host: str, root: object) -> str:
+    """Validate one profile's remote deployment root."""
+    if (
+        not isinstance(root, str)
+        or not root.startswith("/")
+        or root == "/"
+        or any(part in {"", ".", ".."} for part in PurePosixPath(root).parts)
+    ):
+        raise Refused(f"node profile {host} has an unsafe deployment root: {root!r}")
+    return root.rstrip("/")
+
+
+def _confined_destination(root: str, destination: str) -> str:
+    target = PurePosixPath(destination)
+    if (
+        any(part in {"", ".", ".."} for part in target.parts)
+        or target == PurePosixPath(root)
+        or not target.is_relative_to(PurePosixPath(root))
+    ):
+        raise Refused(f"remote destination is outside {root}: {destination!r}")
+    return destination
+
+
 def _deploy_destination(path: str, host: str, repository: str = "default") -> str:
-    """Resolve one file's remote path for one host, native or container."""
-    native = _native_profile(host)
-    if native is None:
+    """Resolve one file's remote path from the selected host's own profile."""
+    settings = _host_settings(host)
+    remote_repository = settings.get("remote_repository")
+    deployment_root = settings.get("deployment_root")
+    if not isinstance(remote_repository, str) and not isinstance(deployment_root, str):
         return f"{_repository_root(repository)}/{path}"
     if path.startswith("prime-rl/"):
-        return (
-            f"{_native_path(host, native, 'remote_repository')}/"
-            f"{path[len('prime-rl/'):]}"
+        root = _confined_root(
+            host,
+            remote_repository if isinstance(remote_repository, str) else deployment_root,
         )
-    if path.startswith(("configs/", "environments/", "evals/", "training_ops/runtime/")):
-        return f"{_native_path(host, native, 'deployment_root')}/{path}"
-    raise Refused(f"native deploy path is not classified: {path}")
+        suffix = path[len("prime-rl/"):]
+    else:
+        root = _confined_root(
+            host,
+            deployment_root if isinstance(deployment_root, str) else remote_repository,
+        )
+        suffix = path
+    return _confined_destination(root, f"{root}/{suffix}")
 
 
 def deploy(
@@ -6909,6 +6947,22 @@ def deploy(
     repository: str = "default",
 ) -> bool:
     """Push one repository file to its hosts and verify the checksum."""
+    if not isinstance(path, str) or not path:
+        raise Refused("deploy path must be a non-empty relative path")
+    relative = PurePosixPath(path)
+    if relative.is_absolute() or any(
+        part in {"", ".", ".."} for part in relative.parts
+    ):
+        raise Refused(f"deploy path is unsafe: {path!r}")
+    local = repo_root / relative
+    try:
+        resolved = local.resolve()
+    except OSError as error:
+        raise Refused(f"cannot resolve deploy path {path!r}: {error}") from error
+    if not resolved.is_relative_to(repo_root.resolve()):
+        raise Refused(f"deploy path escapes the repository: {path!r}")
+    if not resolved.is_file():
+        raise Refused(f"not in the repository: {local}")
     if nodes is None:
         if path.startswith("prime-rl/"):
             nodes = [
@@ -6931,9 +6985,6 @@ def deploy(
         if not nodes:
             raise Refused(f"no configured host mounts {path}")
     nodes = [_check_host(h) for h in nodes]
-    local = repo_root / path
-    if not local.is_file():
-        raise Refused(f"not in the repository: {local}")
     if path.startswith("prime-rl/"):
         unmounted = [
             host
@@ -6989,7 +7040,7 @@ def deploy(
             rc, out = _ssh(h, f"test -f {shlex.quote(remote)}")
             if rc:
                 return f"missing after write: {out.strip()[:80]}"
-        rc, got = _ssh(h, f"md5sum {remote} | cut -d' ' -f1")
+        rc, got = _ssh(h, f"md5sum {shlex.quote(remote)} | cut -d' ' -f1")
         return "ok" if got.strip() == want else f"MISMATCH {got.strip()[:8]}"
 
     res = _fan(nodes, one, workers=deployment_host_workers)

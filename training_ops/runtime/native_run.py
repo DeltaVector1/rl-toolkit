@@ -3,14 +3,16 @@
 The reader (`training_ops/runtime/watch_native_rollouts.py`) accepts a run only
 when `<run>/launcher/ops/manifest.json` and `process.json` agree on the run name
 and output directory, the manifest command contains `rl @`, and the recorded
-process is alive with the same start ticks. This launcher writes those records,
-refuses a duplicate start while the first process is alive, and writes
-`result.json` when the child exits before it starts training.
+process is alive with the same start ticks. This launcher takes one exclusive
+lock per run, refuses a duplicate start while the first process is alive, writes
+the records, and removes a dead process record with a `result.json` when the
+child exits before it starts training.
 """
 
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -54,6 +56,16 @@ def write_result(ops: Path, returncode: int, error: str) -> None:
     )
 
 
+def read_record(process_path: Path) -> dict | None:
+    if not process_path.exists():
+        return None
+    try:
+        state = json.loads(process_path.read_text())
+    except ValueError:
+        return None
+    return state if isinstance(state, dict) else None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--runs", required=True, help="absolute output base directory")
@@ -83,12 +95,19 @@ def main(argv: list[str] | None = None) -> int:
     ops = root / "launcher" / "ops"
     ops.mkdir(parents=True, exist_ok=True)
     process_path = ops / "process.json"
-    if process_path.exists():
+
+    # One lock per run, taken before the record check, so two launchers cannot
+    # both pass the liveness check and spawn a child.
+    lock_path = ops / "start.lock"
+    descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
         try:
-            state = json.loads(process_path.read_text())
-        except ValueError:
-            state = None
-        if isinstance(state, dict) and alive(state):
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(f"another start for run {args.run} is in progress", file=sys.stderr)
+            return 2
+        state = read_record(process_path)
+        if state is not None and alive(state):
             print(
                 f"run {args.run} is already running with pid {state['pid']}",
                 file=sys.stderr,
@@ -96,13 +115,6 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         process_path.unlink(missing_ok=True)
 
-    lock_path = ops / "start.lock"
-    try:
-        descriptor = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except FileExistsError:
-        print(f"another start for run {args.run} is in progress", file=sys.stderr)
-        return 2
-    try:
         if not config.is_file():
             write_result(ops, 2, f"config is missing: {config}")
             print(f"config is missing: {config}", file=sys.stderr)
@@ -110,24 +122,21 @@ def main(argv: list[str] | None = None) -> int:
         command = launch + [str(config)]
         log_path = root / "logs" / "launcher.out"
         log_path.parent.mkdir(parents=True, exist_ok=True)
-        with log_path.open("ab") as log:
-            child = subprocess.Popen(
-                command,
-                cwd=str(cwd),
-                stdin=subprocess.DEVNULL,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
-        time.sleep(0.2)
-        returncode = child.poll()
-        if returncode is not None:
-            write_result(ops, returncode, "launcher exited before it started")
-            print(
-                f"launcher exited before it started with code {returncode}",
-                file=sys.stderr,
-            )
-            return 1
+        try:
+            with log_path.open("ab") as log:
+                child = subprocess.Popen(
+                    command,
+                    cwd=str(cwd),
+                    stdin=subprocess.DEVNULL,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                )
+        except OSError as error:
+            write_result(ops, 2, f"cannot start launcher: {error}")
+            print(f"cannot start launcher: {error}", file=sys.stderr)
+            return 2
+
         state = {
             "pid": child.pid,
             "start_ticks": start_ticks(child.pid),
@@ -139,14 +148,26 @@ def main(argv: list[str] | None = None) -> int:
             "output_dir": str(root),
             "command": command,
         }
-        (ops / "manifest.json").write_text(
-            json.dumps(manifest, sort_keys=True) + "\n"
-        )
+        (ops / "manifest.json").write_text(json.dumps(manifest, sort_keys=True) + "\n")
         process_path.write_text(json.dumps(state, sort_keys=True) + "\n")
+
+        # Recheck after publishing, so a child that exits immediately leaves a
+        # result record and no dead process record.
+        time.sleep(0.2)
+        returncode = child.poll()
+        if returncode is not None:
+            process_path.unlink(missing_ok=True)
+            write_result(ops, returncode, "launcher exited before it started")
+            print(
+                f"launcher exited before it started with code {returncode}",
+                file=sys.stderr,
+            )
+            return 1
         print(json.dumps({"run": args.run, "pid": child.pid, "output_dir": str(root)}))
         return 0
     finally:
-        lock_path.unlink(missing_ok=True)
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+        os.close(descriptor)
 
 
 if __name__ == "__main__":
