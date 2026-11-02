@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import importlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
@@ -23,6 +24,7 @@ import socket
 import sys
 import tempfile
 import threading
+import types
 
 import pytest
 from datasets import Dataset
@@ -902,6 +904,43 @@ def test_endpoint_must_not_carry_credentials(workspace):
              "--output", str(workspace["root"] / "z.jsonl")]
         )
     assert "no credentials" in stderr.getvalue()
+
+
+def test_sampling_falls_back_when_the_first_module_has_no_sampling(monkeypatch):
+    # 0.4.0 exports Sampling from verifiers.v1.types; 0.4.1.dev98 moved it to
+    # verifiers.v1.configs.sampling. This test must hold in both versions, so it
+    # branches on which module our installed verifiers provides.
+    import sys
+
+    real = fixed_tasks.sampling_class()
+    if hasattr(importlib.import_module("verifiers.v1.types"), "Sampling"):
+        # Our version: force the first path to fail and stand in at the second,
+        # keeping the real class so nothing about the class is faked.
+        fallback = types.ModuleType("verifiers.v1.configs.sampling")
+        fallback.Sampling = real
+        monkeypatch.setitem(sys.modules, "verifiers.v1.types", None)
+        monkeypatch.setitem(sys.modules, "verifiers.v1.configs.sampling", fallback)
+        assert fixed_tasks.sampling_class() is real
+        with pytest.raises(ImportError):
+            importlib.import_module("verifiers.v1.types")
+    else:
+        # The node's version: the first path is really gone, so this is the real
+        # fallback module returning the real class, with nothing simulated.
+        assert fixed_tasks.sampling_class() is (
+            importlib.import_module("verifiers.v1.configs.sampling").Sampling
+        )
+
+
+def test_the_only_version_coupled_import_is_sampling():
+    # These two modules exist in verifiers 0.4.0 and in 0.4.1.dev98, the version on
+    # the node, so only the Sampling import needs a fallback.
+    for path, name in (
+        ("verifiers.v1.clients", "ModelContext"),
+        ("verifiers.v1.configs.client", "EvalClientConfig"),
+        ("verifiers.v1.configs.client", "TrainClientConfig"),
+    ):
+        assert hasattr(importlib.import_module(path), name), (path, name)
+    assert fixed_tasks.sampling_class() is not None
 
 
 def test_decensor_env_needs_exactly_one_environment():

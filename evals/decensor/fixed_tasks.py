@@ -50,6 +50,20 @@ COMPONENT_PASS = (
 CONTINUOUS = ("base_reward", "quality_reward", "reasoning_quality", "word_count")
 
 
+def sampling_class():
+    """The Sampling class, from whichever module the installed verifiers ships.
+
+    verifiers 0.4.0 exports it from `verifiers.v1.types`; 0.4.1.dev98 moved it to
+    `verifiers.v1.configs.sampling`. Neither module name exists in both versions,
+    so try our own first and fall back to the other.
+    """
+    try:
+        from verifiers.v1.types import Sampling
+    except ImportError:
+        from verifiers.v1.configs.sampling import Sampling
+    return Sampling
+
+
 def encode(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
@@ -256,7 +270,8 @@ def load(args):
 
 def freeze(args):
     from decensor_v1.environment import DecensorEnvConfig
-    from verifiers.v1.types import Sampling
+
+    Sampling = sampling_class()
 
     raw = Path(args.config).read_bytes()
     document = tomllib.loads(raw.decode())
@@ -360,8 +375,8 @@ def model_context(manifest, endpoint, model, seed):
     """The client the training run uses when it has a renderer, else the eval client."""
     from verifiers.v1.clients import ModelContext
     from verifiers.v1.configs.client import EvalClientConfig, TrainClientConfig
-    from verifiers.v1.types import Sampling
 
+    Sampling = sampling_class()
     client_args = {"base_url": endpoint, "api_key_var": manifest["api_key_var"]}
     client = (
         TrainClientConfig(
