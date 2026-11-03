@@ -92,12 +92,13 @@ def _read_nodes(path: Path = nodes_path) -> dict:
 
 
 nodes = _read_nodes()
-hosts = nodes["hosts"]
-ports = nodes["ports"]
-paths = nodes["paths"]
-containers = nodes["containers"]
-models = nodes["models"]
-inference_settings = nodes["inference"]
+hosts = nodes.get("hosts", {})
+ports = nodes.get("ports", {})
+paths = nodes.get("paths", {})
+containers = nodes.get("containers", {})
+models = nodes.get("models", {})
+inference_settings = nodes.get("inference", {})
+legacy_configured = "trainer_head" in hosts
 
 
 def _rollout_download_settings(settings):
@@ -130,37 +131,37 @@ rollout_b2_python = nodes.get("rollout_transfer", {}).get(
 if not isinstance(rollout_b2_python, str) or not re.fullmatch(r"/[A-Za-z0-9_./-]+", rollout_b2_python) or ".." in PurePosixPath(rollout_b2_python).parts:
     raise RuntimeError("B2 host interpreter must be an absolute safe path")
 
-trainer_head = hosts["trainer_head"]
-trainer_hosts = list(hosts["trainers"])
-inference_hosts = list(hosts["inference"])
-orchestrator_host = hosts["orchestrator"]
-metric_hosts = list(hosts["metrics"])
+trainer_head = hosts.get("trainer_head")
+trainer_hosts = list(hosts.get("trainers", []))
+inference_hosts = list(hosts.get("inference", []))
+orchestrator_host = hosts.get("orchestrator")
+metric_hosts = list(hosts.get("metrics", []))
 blocked_hosts = set(hosts["blocked"])
-adapter_port = ports["adapter"]
-judge_api_url = nodes["judges"]["external"]["api_url"].rstrip("/")
-secondary_judge_api_url = nodes["judges"]["secondary"]["api_url"].rstrip("/")
-remote_repo = paths["remote_repository"]
-storage_root = paths["storage_root"]
-run_root = paths["runs"]
-runtime_root = f"{remote_repo}/training_ops/runtime"
-trainer_launcher = f"{runtime_root}/china/cluster.sh"
-orchestrator_launcher = f"{runtime_root}/h200/start_orchestrator.sh"
-rollout_pull_script = f"{runtime_root}/china/pull_rollout_batches.sh"
-trainer_container = containers["trainer"]
-orchestrator_container = containers["orchestrator"]
+adapter_port = ports.get("adapter")
+judge_api_url = nodes.get("judges", {}).get("external", {}).get("api_url", "").rstrip("/")
+secondary_judge_api_url = nodes.get("judges", {}).get("secondary", {}).get("api_url", "").rstrip("/")
+remote_repo = paths.get("remote_repository")
+storage_root = paths.get("storage_root")
+run_root = paths.get("runs")
+runtime_root = f"{remote_repo}/training_ops/runtime" if remote_repo else None
+trainer_launcher = f"{runtime_root}/china/cluster.sh" if runtime_root else None
+orchestrator_launcher = f"{runtime_root}/h200/start_orchestrator.sh" if runtime_root else None
+rollout_pull_script = f"{runtime_root}/china/pull_rollout_batches.sh" if runtime_root else None
+trainer_container = containers.get("trainer")
+orchestrator_container = containers.get("orchestrator")
 orchestrator_image = containers.get("orchestrator_image")
 trainer_image = "prime-rl:glm52-fp8"
-if (
+if legacy_configured and (
     not isinstance(orchestrator_image, str)
     or not orchestrator_image
     or orchestrator_image.strip() != orchestrator_image
     or any(character.isspace() for character in orchestrator_image)
 ):
     raise RuntimeError("containers.orchestrator_image must name one exact image")
-adapter_container = containers["adapter"]
-adapter_relay_container = containers["adapter_relay"]
-glm_inference_container = containers["glm52_inference"]
-glm_model = models["glm52"]
+adapter_container = containers.get("adapter")
+adapter_relay_container = containers.get("adapter_relay")
+glm_inference_container = containers.get("glm52_inference")
+glm_model = models.get("glm52")
 profile_models = {name: value for name, value in models.items() if isinstance(value, str)}
 adapter_archive_bucket = paths.get("adapter_bucket")
 
@@ -589,6 +590,14 @@ class Refused(RuntimeError):
     """Raised when a call would break one of the rules in SKILL.md."""
 
 
+def _require_legacy_inventory() -> None:
+    if not legacy_configured:
+        raise Refused(
+            "legacy distributed inventory is not configured; "
+            "use a registered native node profile"
+        )
+
+
 # ------------------------------------------------------------------ plumbing
 
 
@@ -602,6 +611,8 @@ def _host_settings(host: str) -> dict:
 
 
 def _check_host(host: str) -> str:
+    if not isinstance(host, str) or not host:
+        raise Refused("no host is configured; use a registered node profile")
     for bad in blocked_hosts:
         if re.search(rf"\b{re.escape(bad)}\b", host):
             raise Refused(f"{bad} is off limits. The owner said so with no exception.")
@@ -644,6 +655,8 @@ def _ssh_destination(host: str) -> tuple[list[str], list[str], str]:
     settings = _host_settings(host)
     address = settings.get("ssh_host")
     if address is None:
+        if not legacy_configured:
+            raise Refused(f"node profile {host} is not registered")
         return [], [], host
     port = settings.get("ssh_port")
     user = settings.get("ssh_user")
@@ -2669,6 +2682,7 @@ def acceptance(run: str = "", quiet: bool = False) -> AcceptanceReport:
     Rollout timing uses sink-to-sink elapsed time in ``time/step``; that metric
     can include waiting and judging/scoring between completed batches.
     """
+    _require_legacy_inventory()
     run = run or current_run()
     if _trainer_mode() == "trainer-only":
         raise Refused(
@@ -2742,6 +2756,7 @@ def logs(
         if run:
             arguments.extend(["--run", run])
         return _native_read_action(arguments, "logs")
+    _require_legacy_inventory()
     roles = {
         "trainer": (trainer_head, trainer_container),
         "orchestrator": (orchestrator_host, orchestrator_container),
@@ -2964,6 +2979,7 @@ PY
 
 def parity(run: str = "") -> dict:
     """Summarize the newest token parity record on configured trainer hosts."""
+    _require_legacy_inventory()
     explicit_run = bool(run)
     run = run or current_run()
     if not re.fullmatch(r"[A-Za-z0-9_-]+", run):
@@ -3198,6 +3214,7 @@ def status(run: str = "", quiet: bool = False, *, host: str | None = None):
         if run:
             arguments.extend(["--run", run])
         return _native_read_action(arguments, "status")
+    _require_legacy_inventory()
     run = run or current_run()
     selected_profile = _config_for_run(run, required=False)
     profile_kind = selected_profile.get("kind", "glm52") if selected_profile else "glm52"
@@ -3553,6 +3570,7 @@ def _warnings(s: Status) -> list[str]:
 
 def current_run() -> str:
     """The run name the trainer container was started with."""
+    _require_legacy_inventory()
     rc, out = _ssh(
         trainer_head,
         f"sudo docker inspect {trainer_container} --format '{{{{range .Config.Env}}}}{{{{println .}}}}{{{{end}}}}' 2>/dev/null | grep -E '^RUN='",
@@ -3573,6 +3591,7 @@ def current_run() -> str:
 
 def engines(run: str = "") -> dict[str, EngineState]:
     """Probe every configured inference host with a real completion."""
+    _require_legacy_inventory()
     run = run or current_run()
     selected_profile = _config_for_run(run, required=False)
     profile_kind = selected_profile.get("kind", "glm52") if selected_profile else "glm52"
@@ -3668,6 +3687,7 @@ def run_on_hosts(
     timeout: int = 120,
 ) -> dict[str, tuple[int, str]]:
     """Run one explicit command on one configured host group."""
+    _require_legacy_inventory()
     groups = {
         "trainer": trainer_hosts,
         "inference": inference_hosts,
@@ -3744,6 +3764,7 @@ def _local_command(command: list[str], label: str, timeout: int) -> subprocess.C
 
 def copy_file(local_path: str | Path, host: str, remote_path: str) -> bool:
     """Copy one large local file to configured storage with resume support."""
+    _require_legacy_inventory()
     if not isinstance(host, str) or not host:
         raise Refused("copy destination host must be a non-empty string")
     if not isinstance(remote_path, str) or not remote_path:
@@ -3935,6 +3956,7 @@ def archive_adapters(
     finished: bool = False,
 ) -> list[int]:
     """Upload stable old LoRA adapters, then remove verified remote copies."""
+    _require_legacy_inventory()
     if not isinstance(adapter_archive_bucket, str) or not adapter_archive_bucket:
         raise Refused("adapter archive is not configured")
     run_base = _validated_run_base(run)
@@ -4056,6 +4078,7 @@ def archive_adapters(
 
 def steps(run: str = "", limit: int = 10) -> list[dict]:
     """Show recent trainer step times from the metric file."""
+    _require_legacy_inventory()
     run = run or current_run()
     if not re.fullmatch(r"[A-Za-z0-9_-]+", run):
         raise Refused("run name contains invalid characters")
@@ -4200,6 +4223,7 @@ PY
 
 def package_versions(*names: str) -> dict[str, dict[str, str]]:
     """Show versions from each configured live trainer and inference container."""
+    _require_legacy_inventory()
     packages = names or (
         "transformers",
         "safetensors",
@@ -4354,6 +4378,7 @@ def reward(run: str = "", quiet: bool = False, host: str = "") -> RewardReport:
     minimum_trend_steps has no verdict, and a change smaller than twice the
     residual spread is called noise. Report the verdict as it stands.
     """
+    _require_legacy_inventory()
     run = run or current_run()
     metric_host = _check_host(host or metric_hosts[0])
     if metric_host not in metric_hosts:
@@ -4561,6 +4586,7 @@ def _watch_change_key(s: Status) -> tuple:
 
 def watch(hours: float = 2.0, every: int = 300, run: str = "") -> list[Status]:
     """Print status in the foreground until the requested time ends."""
+    _require_legacy_inventory()
     if every > 600:
         raise Refused("watch interval cannot exceed 600 seconds")
     if every < 10:
@@ -5620,6 +5646,7 @@ echo "recreated exact orchestrator container $container"
 
 def repair(what: str) -> str:
     """Apply a named repair to the configured hosts."""
+    _require_legacy_inventory()
     if what.startswith("engine-watchdog:"):
         return _repair_engine_watchdog(what.split(":", 1)[1])
     if what.startswith("engine:"):
@@ -6726,6 +6753,7 @@ def mounted_files() -> list[str]:
     A change to any other file has no effect: the container keeps using the
     copy baked into the image.
     """
+    _require_legacy_inventory()
     scripts = (
         repo_root / "training_ops" / "runtime" / "china" / "cluster.sh",
         repo_root / "training_ops" / "runtime" / "h200" / "start_orchestrator.sh",
@@ -6925,6 +6953,7 @@ def _deploy_destination(path: str, host: str, repository: str = "default") -> st
     remote_repository = settings.get("remote_repository")
     deployment_root = settings.get("deployment_root")
     if not isinstance(remote_repository, str) and not isinstance(deployment_root, str):
+        _require_legacy_inventory()
         return f"{_repository_root(repository)}/{path}"
     if path.startswith("prime-rl/"):
         root = _confined_root(
@@ -6964,6 +6993,7 @@ def deploy(
     if not resolved.is_file():
         raise Refused(f"not in the repository: {local}")
     if nodes is None:
+        _require_legacy_inventory()
         if path.startswith("prime-rl/"):
             nodes = [
                 host
@@ -10803,6 +10833,7 @@ def remove_adapter_cache(
     lora_name: str | None = None,
 ) -> dict[str, object]:
     """Remove one exact, unloaded adapter cache entry on each inference host."""
+    _require_legacy_inventory()
     plan = _exact_adapter_cache_cleanup_plan(
         run,
         config_dir=config_dir,
@@ -11316,6 +11347,7 @@ def start(
             f"node profile {host} has no native training launch; "
             "set launch_kind = \"native_rl\" in configs/nodes.toml"
         )
+    _require_legacy_inventory()
     _runs_path, _run_parent, service_run_dir = _cold_run_paths(run)
     if (resume_adapter is None) != (resume_step is None):
         raise Refused("resume_adapter and resume_step must be set together")
@@ -11708,6 +11740,7 @@ def qualify(
     config_dir: str = default_config_dir,
 ) -> None:
     """Start one configured trainer-only qualification."""
+    _require_legacy_inventory()
     if mode not in ("cold", "restart"):
         raise Refused('qualification mode must be "cold" or "restart"')
     if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
@@ -11835,6 +11868,7 @@ def qualify(
 
 def stop() -> None:
     """Stop the edge orchestrator, then the trainer. Supervisors stop first."""
+    _require_legacy_inventory()
     try:
         run = current_run()
     except RuntimeError:
@@ -13208,7 +13242,9 @@ def _native_read_action(arguments: list[str], action: str):
     host = args.host or active_host(nodes)
     if not host:
         raise Refused("No active node. Use nodes use NAME or --host NAME.")
-    host = orchestrator_host if host == "h200" else host
+    if host == "h200":
+        _require_legacy_inventory()
+        host = orchestrator_host
     if host == orchestrator_host:
         if action == "status":
             return status(args.run or "")
@@ -13303,6 +13339,10 @@ def run(argstr: str = "status"):
     parts = shlex.split(argstr)
     if not parts or parts[0] not in actions:
         raise Refused(f"use one of: {', '.join(sorted(actions))}")
+    if parts[0] not in {
+        "nodes", "status", "logs", "watch-rollouts", "deploy", "start", "retention"
+    }:
+        _require_legacy_inventory()
     return actions[parts[0]](parts[1:])
 
 
@@ -13363,6 +13403,10 @@ usage = f"""training-ops <action> [args]
 
 Read {repo_root / '.agents/skills/training-ops/SKILL.md'} first.
 """
+
+
+if not legacy_configured:
+    usage += "\nThe legacy distributed inventory is archived; commands for that setup are disabled.\n"
 
 
 def cli() -> int | None:
