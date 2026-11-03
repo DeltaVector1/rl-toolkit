@@ -2,6 +2,8 @@
 
 import contextlib
 import io
+import json
+import shlex
 from pathlib import Path
 import subprocess
 import sys
@@ -12,6 +14,9 @@ from unittest import mock
 
 import training_ops
 from training_ops.runtime import node_registry
+
+
+run_child = subprocess.run
 
 
 class CurrentInventoryTest(unittest.TestCase):
@@ -57,7 +62,6 @@ class CurrentInventoryTest(unittest.TestCase):
             "remove-adapter-cache", "qualify fixture", "load-policy0",
             "load-qualified-adapter", "prepare-policy0", "prepare-policy0-source",
             "mounts", "stop", "start fixture", "status --host h200",
-            "deploy configs/nodes.toml",
         )
         with mock.patch.object(Path, "write_text") as write, \
                 mock.patch.object(Path, "unlink") as unlink:
@@ -77,7 +81,6 @@ class CurrentInventoryTest(unittest.TestCase):
             lambda: training_ops.status(), lambda: training_ops.logs(),
             lambda: training_ops.stop(), lambda: training_ops.start("fixture"),
             lambda: training_ops.run_on_hosts("true"),
-            lambda: training_ops.deploy("configs/nodes.toml", ["nanbeige_judge"]),
             lambda: training_ops.copy_file("configs/nodes.toml", "n82", "/tmp/file"),
         )
         for call in calls:
@@ -152,12 +155,68 @@ class CurrentInventoryTest(unittest.TestCase):
                          "nanbeige43-33b-decensor-tailrl-bf16-lora-r2")
         self.assertEqual(training_ops._deploy_destination(f"{self.config}/rl.toml", self.host),
                          f"/root/nanbeige-rl/deployment/{self.config}/rl.toml")
-        with mock.patch.object(training_ops, "_start_native") as start:
+        with mock.patch.object(training_ops, "_ssh", return_value=(0, '{"pid": 123}')) as ssh:
             code, output = self.cli("start", selected["run"], "cold", self.config,
                                     "--host", self.host)
-        self.assertEqual(code, 0, output)
-        self.assertEqual(start.call_args.args[2], self.host)
+            self.assertEqual(code, 0, output)
+            self.assertIn("started on nanbeige_b300_replacement with pid 123", output)
+            self.assertEqual(ssh.call_args.args[0], self.host)
+            remote = shlex.split(ssh.call_args.args[1])
+            self.assertEqual(remote[remote.index("--config") + 1],
+                             f"/root/nanbeige-rl/deployment/{self.config}/rl.toml")
+            self.assertEqual(remote[remote.index("--cwd") + 1], "/root/nanbeige-rl/prime-rl")
+            self.assertEqual(json.loads(remote[remote.index("--launch-argv") + 1]),
+                             ["/usr/local/bin/uv", "run", "--no-sync", "rl", "@"])
+            ssh.reset_mock()
+            code, output = self.cli("start", selected["run"], "restart", self.config,
+                                    "--host", self.host)
+            self.assertEqual(code, 2)
+            self.assertIn("native runs support only a cold start", output)
+            ssh.assert_not_called()
         self.process.assert_not_called()
+
+    def test_deploy_uses_native_root_and_rejects_missing_legacy_roots(self):
+        """Catch a wrong deployment root before any remote file is changed."""
+        # A child imports the real deploy even when an older suite replaces it.
+        program = r'''
+import contextlib, hashlib, io, json, subprocess, sys
+from unittest import mock
+import training_ops
+path = "configs/nanbeige-decensor-r2/rl.toml"
+commands = []
+def process(command, **kwargs):
+    commands.append(command)
+    return subprocess.CompletedProcess(command, 0, "", "")
+def ssh(host, script, **kwargs):
+    commands.append(["ssh", host, script])
+    return 0, hashlib.md5((training_ops.repo_root / path).read_bytes()).hexdigest()
+with mock.patch.object(training_ops, "_run_process", side_effect=process), \
+        mock.patch.object(training_ops, "_ssh", side_effect=ssh), \
+        contextlib.redirect_stdout(io.StringIO()):
+    try:
+        result = training_ops.deploy(path, json.loads(sys.argv[1]))
+        error = None
+    except training_ops.Refused as caught:
+        result, error = None, str(caught)
+print(json.dumps({"result": result, "error": error, "commands": commands}))
+'''
+        for hosts in ([self.host], None, ["nanbeige_judge"]):
+            with self.subTest(hosts=hosts):
+                result = run_child([sys.executable, "-c", program, json.dumps(hosts)],
+                                   cwd=training_ops.repo_root, capture_output=True,
+                                   text=True, check=True, timeout=30)
+                payload = json.loads(result.stdout)
+                if hosts == [self.host]:
+                    self.assertTrue(payload["result"])
+                    copies = [command for command in payload["commands"] if command[0] == "scp"]
+                    self.assertEqual(len(copies), 1)
+                    self.assertEqual(copies[0][-1],
+                                     "root@18.60.229.89:/root/nanbeige-rl/deployment/"
+                                     "configs/nanbeige-decensor-r2/rl.toml")
+                else:
+                    self.assertIn("legacy distributed inventory is not configured", payload["error"])
+                    self.assertEqual(payload["commands"], [])
+
 
 
 if __name__ == "__main__":
