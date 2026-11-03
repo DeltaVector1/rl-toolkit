@@ -1,5 +1,5 @@
 # Prime RL a566e5d8e2a903f44d901e114d5d510888b93303.
-# Requires training_ops/runtime/prime_rl_tail_rl.patch after the existing group patches.
+# Historical TailRL config; the runtime must support tail_rl advantages.
 # Hub revision df919e1e2cf077a22204c78b6c826bf3db18bc08 contains BF16 weights.
 output_dir = "outputs/nanbeige-decensor"
 max_steps = 500
