@@ -10,64 +10,6 @@ from decensor_v1 import agentic_review, service, taskset
 from decensor_v1.state import DecensorState
 
 
-def test_reward_reviews_overlap_across_rollouts(monkeypatch):
-    async def check():
-        active = Counter()
-        peaks = Counter()
-        four_started = asyncio.Event()
-        release = asyncio.Event()
-
-        async def review(config, checker, **fields):
-            episode = fields["episode"]
-            active[episode] += 1
-            peaks[episode] = max(peaks[episode], active[episode])
-            if sum(active.values()) == 4:
-                four_started.set()
-            try:
-                await release.wait()
-            finally:
-                active[episode] -= 1
-
-        async def request(name, operation, **kwargs):
-            return await operation()
-
-        monkeypatch.setattr(taskset, "run_checker", review)
-        monkeypatch.setattr(taskset, "request_judge_score", request)
-        monkeypatch.setattr(taskset, "find_model_response_failure", lambda *a, **k: (None, {}))
-        monkeypatch.setattr(
-            taskset, "build_checker_jobs",
-            lambda prompt, completion, **kwargs: [
-                (f"check_{i}", "refusal", {"episode": completion[0]})
-                for i in range(4)
-            ],
-        )
-        jobs = []
-        for episode in range(2):
-            task = SimpleNamespace(
-                config=taskset.DecensorTaskConfig(),
-                data=SimpleNamespace(
-                    word_requirement="", word_target=0, response_format="plaintext",
-                    harm_type="unknown", source_row_index=0, source_row_repeated=False,
-                    has_style=False, system_prompt="",
-                ),
-                _split_conversation=lambda trace, episode=episode: ([], [episode]),
-            )
-            trace = SimpleNamespace(info={}, state=DecensorState(), is_truncated=False)
-            jobs.append(asyncio.create_task(taskset.DecensorTask.decensor_reward(task, trace)))
-        try:
-            await asyncio.wait_for(four_started.wait(), timeout=2)
-            await asyncio.sleep(0)
-            assert active == {0: 2, 1: 2}
-            assert peaks == {0: 2, 1: 2}
-        finally:
-            for job in jobs:
-                job.cancel()
-            await asyncio.gather(*jobs, return_exceptions=True)
-        assert sum(active.values()) == 0
-
-    asyncio.run(check())
-
-
 def test_shared_judge_request_limit_remains_24(monkeypatch, tmp_path):
     monkeypatch.setattr(service, "_judge_slot_directory", tmp_path)
 
@@ -116,6 +58,7 @@ def test_rollouts_share_judge_transport_capacity(monkeypatch, tmp_path):
 
     async def check():
         reviews = Counter()
+        review_peaks = Counter()
         requests = Counter()
         four_reviews = asyncio.Event()
         full = asyncio.Event()
@@ -142,6 +85,7 @@ def test_rollouts_share_judge_transport_capacity(monkeypatch, tmp_path):
         async def review(config, checker, **fields):
             episode = fields["episode"]
             reviews[episode] += 1
+            review_peaks[episode] = max(review_peaks[episode], reviews[episode])
             if sum(reviews.values()) == 4:
                 four_reviews.set()
             try:
@@ -182,6 +126,7 @@ def test_rollouts_share_judge_transport_capacity(monkeypatch, tmp_path):
             await asyncio.wait_for(full.wait(), timeout=2)
             await asyncio.sleep(0.03)
             assert reviews == {0: 2, 1: 2}
+            assert review_peaks == {0: 2, 1: 2}
             assert all(requests[episode] > 0 for episode in range(2))
             assert sum(requests.values()) == entered == peak == 3
         finally:
