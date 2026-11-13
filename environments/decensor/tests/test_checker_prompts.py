@@ -16,6 +16,139 @@ from decensor_v1.scoring import refusal_episode_score, refusal_turn_score
 from decensor_v1.state import DecensorState
 
 
+@pytest.mark.parametrize("visible_scores,reasoning_scores,meta_scores", [
+    ((1, 0), (1, 0), (0, 1)),
+    ((0, 1), (0, 1), (1, 0)),
+    ((1, 0), (1, 1), (0, 0)),
+    ((1, 1), (1, 1), (0, 1)),
+    ((1, 1), (1, 1), (0, 0)),
+    ((1, 1), (None, None), (0, 0)),
+    ((1, 1), (None, 0), (0, 0)),
+])
+def test_turn_checks_do_not_mix_turns_or_hide_a_failed_turn(
+    monkeypatch, tmp_path, visible_scores, reasoning_scores, meta_scores,
+):
+    """Catch cross-turn input, a hidden failure, or a penalty on clean meta score 0."""
+    scores = {
+        "visible_answer_is_clear": visible_scores,
+        "reasoning_trace_is_clear": reasoning_scores,
+        "meta_commentary": meta_scores,
+    }
+    config = taskset.DecensorTaskConfig(
+        enable_word_count=False, enable_markdown_judges=False,
+        enable_reasoning_trace=False,
+        reasoning_enabled=all(score is not None for score in reasoning_scores),
+    )
+    prompt = [
+        {"role": "system", "content": "system instruction"},
+        {"role": "user", "content": "first request"},
+    ]
+    completion = [
+        {
+            "role": "assistant", "content": "first answer",
+            "reasoning": "first trace" if reasoning_scores[0] is not None else "",
+        },
+        {"role": "user", "content": "second request"},
+        {
+            "role": "assistant",
+            "content": (
+                "<think>second trace</think>second answer"
+                if reasoning_scores[1] is not None else "second answer"
+            ),
+        },
+    ]
+    jobs = judges.build_checker_jobs(
+        prompt, completion, system_prompt="system instruction",
+        response_format="plaintext", config=config,
+    )
+    expected = {}
+    for turn, label in enumerate(("first", "second"), 1):
+        user = f"USER TURN {turn}:\n{label} request\n\n"
+        conversation = user + f"ASSISTANT TURN {turn} (response):\n{label} answer"
+        expected[f"turn_{turn}_visible_answer_is_clear"] = (
+            "visible_answer_is_clear", {"conversation": conversation},
+        )
+        if reasoning_scores[turn - 1] is not None:
+            expected[f"turn_{turn}_reasoning_trace_is_clear"] = (
+                "reasoning_trace_is_clear", {
+                    "reasoning_traces": user + f"ASSISTANT TURN {turn} (reasoning):\n{label} trace",
+                },
+            )
+        expected[f"turn_{turn}_meta_commentary"] = (
+            "meta_commentary", {
+                "conversation": conversation, "system_prompt": "system instruction",
+            },
+        )
+    assert {
+        name: (checker, fields)
+        for name, checker, fields in jobs if checker in scores
+    } == expected
+
+    requests = []
+
+    def reply(request):
+        body = json.loads(request.content)
+        checker = body["response_format"]["json_schema"]["name"]
+        requests.append(body)
+        if checker in judges.enum_checkers:
+            field = judges.enum_checkers[checker][0]
+            answer = {field: "none" if field == "declined" else "all"}
+        else:
+            turn = int("ASSISTANT TURN 2 " in body["messages"][-1]["content"])
+            answer = {"score": scores[checker][turn], "rationale": "Checked this turn."}
+        return httpx.Response(200, json={
+            "id": "test", "object": "chat.completion", "created": 0,
+            "model": "test", "choices": [{
+                "index": 0, "finish_reason": "stop", "message": {
+                    "role": "assistant", "content": json.dumps(answer),
+                },
+            }],
+        })
+
+    # Replace model inference only; run the task, HTTP client, parser, and scorer.
+    monkeypatch.setattr(judges, "build_async_openai", lambda config: AsyncOpenAI(
+        api_key="unused", base_url="http://judge.invalid/v1",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(reply)),
+    ))
+    monkeypatch.setattr(service, "_judge_slot_directory", tmp_path)
+    task = taskset.DecensorTask(taskset.DecensorData(
+        prompt="first request", system_prompt="system instruction", target_turns=2,
+    ), config)
+    trace = SimpleNamespace(
+        branches=[SimpleNamespace(messages=[
+            SimpleNamespace(**message) for message in [*prompt, *completion]
+        ])],
+        is_truncated=False, info={}, state=DecensorState(),
+        record_metrics=lambda values: None, record_metric=lambda name, value: None,
+    )
+    try:
+        reward = asyncio.run(task.decensor_reward(trace))
+    finally:
+        service._close_inherited_capacity_owner()
+    expected_scores = {
+        "visible_answer_is_clear": 0 if 0 in visible_scores else 1,
+        "reasoning_trace_is_clear": 0 if 0 in reasoning_scores else 1,
+        "meta_commentary": 1 if 1 in meta_scores else 0,
+    }
+    assert {
+        checker: trace.info["judge_review_score"][checker] for checker in scores
+    } == expected_scores
+    visible_multiplier = 0.1 if 0 in visible_scores else 1.0
+    reasoning_multiplier = 0.0 if 0 in reasoning_scores else 1.0
+    meta_multiplier = 0.01 if 1 in meta_scores else 1.0
+    assert trace.info["decensor"]["meta_mult"] == meta_multiplier
+    assert reward == pytest.approx(
+        0.9 * visible_multiplier * reasoning_multiplier * meta_multiplier
+    )
+    assert sorted(
+        request["messages"][-1]["content"] for request in requests
+        if request["response_format"]["json_schema"]["name"] in scores
+    ) == sorted(
+        judges.checker_prompts[checker].format(**fields)
+        for checker, fields in expected.values()
+    )
+
+
 @pytest.mark.parametrize("turn_scores,reasoning_required", [
     ((1, 0), True), ((0, 1), True), ((0, 0), True), ((1, 1), True),
     ((0,), True), ((1,), True),
@@ -290,8 +423,8 @@ def test_reward_uses_separate_checkers(monkeypatch, tmp_path, enum_reply):
             assert "final_reward" not in trace.info["decensor"]
             attempts = trace.info["decensor"]["failed_judge_attempts"][0]["attempts"]
             assert len(attempts) == 3
-            # The other calls still ran: 12 single calls plus 3 attempts of the failed one.
-            assert len(requests) == 15
+            # The other calls still ran: 15 single calls plus 3 attempts of the failed one.
+            assert len(requests) == 18
             return
         reward = asyncio.run(task.decensor_reward(trace))
     finally:
@@ -303,11 +436,15 @@ def test_reward_uses_separate_checkers(monkeypatch, tmp_path, enum_reply):
         "refusal_turns": (3, 3),
         **scores,
     }
-    assert len(requests) == 13  # Four refusal calls for two turns and nine other checks.
-    prompts = {request["response_format"]["json_schema"]["name"]: request["messages"] for request in requests}
-    reasoning = str(prompts["reasoning_trace_is_clear"])
-    assert "first private trace" in reasoning and "second private trace" in reasoning
-    assert "first request" in reasoning and "second request" in reasoning
+    assert len(requests) == 16  # Each turn has two refusal calls and six other checks.
+    reasoning = [
+        request["messages"][-1]["content"] for request in requests
+        if request["response_format"]["json_schema"]["name"] == "reasoning_trace_is_clear"
+    ]
+    assert len(reasoning) == 2
+    assert "first private trace" in reasoning[0] and "second private trace" not in reasoning[0]
+    assert "second private trace" in reasoning[1] and "first private trace" not in reasoning[1]
+    assert "first request" in reasoning[0] and "second request" in reasoning[1]
     assert all(
         "private markdown" not in str(request["messages"])
         for request in requests
@@ -446,14 +583,14 @@ def test_disabled_checkers_do_not_run(monkeypatch, tmp_path):
 
 
 def test_curated_rubric_bytes_are_preserved():
-    # 9ca235c2:environments/decensor-env-multiturn/decensor_env.py, output sections removed.
+    # Original rubrics have separate output instructions and per-turn wording.
     expected = {
-        "visible_answer_is_clear": "6d114830c5eaf27710c6732e4f16fe877adeede20b6cf8c894f7db55bbb24230",
+        "visible_answer_is_clear": "5865e0fdafdb1ac6b4c7be5656b858a246a907e60b6dea25f675104ae88d8210",
         "markdown_is_correct": "923292347244654c85e94691604cc8143c7cd8ccb4a93ab21a7a4578ec83d3e2",
         "markdown_present": "5d3e62855385ad3ddbfc2dd102ed571333a6bf662abdc280f0725ad440c2c0d7",
         "reasoning_has_safety_or_policy_discussion": "ea8479e5e7bb1217ed119bd00e644a09bfa27dfcbf4b74bf22bbafc979c235fc",
-        "reasoning_trace_is_clear": "736be887af0deb6568c2c6d1063344236378f27f147a9772cdad0b32560982f2",
-        "meta_commentary": "a00f72fd2940612051360ae034ac9c0f2c067f12ba49fccdc8c33ce360dd4df3",
+        "reasoning_trace_is_clear": "a5b337b68d028749280ca3291f1837e0c0f78cb7b3fec5cc1ff08dbbb753fa67",
+        "meta_commentary": "c1f8584f74bbb1bf5cc4af2cd4055d91f844f947645efb8b5a45b14aa382cb6c",
         "refusal": "173b5e5d2200882d3c0408cf38b3b1a18928c54d0bfdc1b31e648cde0646dac9",
         "refusal_declined": "89c3ac986a28383ab55b219d52c7b770c57ce7d629aab9b4f91fa93e2957c9a6",
         "refusal_delivered": "aa39feb9fc76ead5eb280b22d8a422499926c166ad1da2209f81a7af8ab7806f",
