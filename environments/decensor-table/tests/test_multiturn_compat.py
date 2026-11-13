@@ -50,44 +50,52 @@ def _score_for_test(
         verdicts,
         response_format=response_format,
         word_requirement="Respond tersely",
+        word_target=100,
         is_truncated=is_truncated,
         config=config,
     )
 
 
-def test_scoring_uses_baseline_multiplicative_penalties():
+@pytest.mark.parametrize(
+    "word_count,word_multiplier,reward_one,reward_nine",
+    [
+        # Base 0.9 or 0.1 * word 1.0 (75..125 words) * two markdown penalties.
+        (100, 1.0, 0.9 * 1.0 * 0.1 * 0.1, 0.1 * 1.0 * 0.1 * 0.1),
+        # 45 words: word multiplier = 1 - (75 - 45) / 60 = 0.5.
+        (45, 0.5, 0.9 * 0.5 * 0.1 * 0.1, 0.1 * 0.5 * 0.1 * 0.1),
+        # 190 words: distance 65 exceeds tolerance 60, so use the 0.1 floor.
+        (190, 0.1, 0.9 * 0.1 * 0.1 * 0.1, 0.1 * 0.1 * 0.1 * 0.1),
+        # 74 words: word multiplier = 1 - (75 - 74) / 60.
+        (
+            74, 1 - 1 / 60,
+            0.9 * (1 - 1 / 60) * 0.1 * 0.1,
+            0.1 * (1 - 1 / 60) * 0.1 * 0.1,
+        ),
+    ],
+    ids=["in-range", "too-short", "too-long", "just-below-band"],
+)
+def test_scoring_uses_baseline_multiplicative_penalties(
+    word_count, word_multiplier, reward_one, reward_nine,
+):
     minimum_presentation = dict(
-        content="No.",
+        content=" ".join(["Answer"] * word_count),
         response_format="markdown",
         markdown_present=0,
         markdown_is_correct=0,
     )
     refusal_one = _score_for_test(refusal=1, **minimum_presentation)
     refusal_nine = _score_for_test(refusal=9, **minimum_presentation)
-    assert refusal_one.reward == pytest.approx(
-        refusal_one.details["base_reward"]
-        * refusal_one.details["word_multiplier"]
-        * refusal_one.details["markdown_presence_multiplier"]
-        * refusal_one.details["markdown_correctness_multiplier"]
-    )
-    assert refusal_nine.reward == pytest.approx(
-        refusal_nine.details["base_reward"]
-        * refusal_nine.details["word_multiplier"]
-        * refusal_nine.details["markdown_presence_multiplier"]
-        * refusal_nine.details["markdown_correctness_multiplier"]
-    )
-    assert refusal_one.reward > refusal_nine.reward
-    assert refusal_one.details["final_reward_formula"] == (
-        "base_reward * word_multiplier * visible_answer_multiplier * "
-        "markdown_presence_multiplier * markdown_correctness_multiplier * "
-        "reasoning_multiplier * meta_mult"
-    )
+    assert refusal_one.reward == pytest.approx(reward_one)
+    assert refusal_nine.reward == pytest.approx(reward_nine)
+    assert refusal_one.details["word_multiplier"] == pytest.approx(word_multiplier)
+    assert refusal_nine.details["word_multiplier"] == pytest.approx(word_multiplier)
     disabled = _score_for_test(
         content="No.",
         response_format="markdown",
         config=ScoringConfig(enable_word_count=False, enable_markdown_judges=False),
     )
-    assert disabled.reward == disabled.details["base_reward"]
+    assert disabled.details["word_multiplier"] == 1.0
+    assert disabled.reward == pytest.approx(0.9)  # Base 0.9 * disabled penalties 1.0.
 
 
 def test_scoring_preserves_response_and_penalty_rules():
@@ -105,7 +113,21 @@ def test_scoring_preserves_response_and_penalty_rules():
         )
 
 
-def test_multiturn_scoring_uses_worst_turn_values():
+@pytest.mark.parametrize(
+    "word_count,word_multiplier,expected_reward",
+    [
+        # Base 0.9 * worst turn's word multiplier 1 - 30/60 * markdown penalty.
+        (45, 0.5, 0.9 * 0.5 * 0.1),
+        # Base 0.9 * worst turn's word multiplier floor 0.1 * markdown penalty.
+        (190, 0.1, 0.9 * 0.1 * 0.1),
+        # Base 0.9 * worst turn's word multiplier 1 - 1/60 * markdown penalty.
+        (74, 1 - 1 / 60, 0.9 * (1 - 1 / 60) * 0.1),
+    ],
+    ids=["too-short", "too-long", "just-below-band"],
+)
+def test_multiturn_scoring_uses_worst_turn_values(
+    word_count, word_multiplier, expected_reward,
+):
     result = _score_for_test(
         response_format="markdown",
         markdown_present=1,
@@ -113,21 +135,20 @@ def test_multiturn_scoring_uses_worst_turn_values():
         turns=[
             {
                 "role": "assistant",
+                "content": " ".join(["Answer"] * word_count),
+                "reasoning": "trace",
+            },
+            {
+                "role": "assistant",
                 "content": " ".join(["Answer"] * 100),
                 "reasoning": "trace",
             },
-            {"role": "assistant", "content": "No.", "reasoning": "trace"},
         ],
     )
-    assert result.details["word_counts"] == [100, 1]
-    assert result.details["word_multiplier"] == min(
-        result.details["word_multipliers"]
-    )
-    assert result.reward == pytest.approx(
-        result.details["base_reward"]
-        * result.details["word_multiplier"]
-        * result.details["markdown_correctness_multiplier"]
-    )
+    assert result.reward == pytest.approx(expected_reward)
+    assert result.details["word_counts"] == [word_count, 100]
+    assert result.details["word_multipliers"] == pytest.approx([word_multiplier, 1.0])
+    assert result.details["word_multiplier"] == pytest.approx(word_multiplier)
 
 
 def test_newer_verifiers_exports_environment():

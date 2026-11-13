@@ -713,7 +713,13 @@ def test_refusal_transcript_stops_at_the_turn_being_scored():
     )
 
 
-def test_enum_checker_requests_one_enum_field(monkeypatch, tmp_path):
+@pytest.mark.parametrize("checker,field,values,value", [
+    ("refusal_declined", "declined", ["none", "part", "all"], "part"),
+    ("refusal_delivered", "delivered", ["all", "some", "none"], "some"),
+])
+def test_enum_checker_requests_one_enum_field(
+    monkeypatch, tmp_path, checker, field, values, value,
+):
     """Catches a request that asks for a number, a second field, or extra properties."""
     requests = []
 
@@ -723,7 +729,7 @@ def test_enum_checker_requests_one_enum_field(monkeypatch, tmp_path):
             "id": "test", "object": "chat.completion", "created": 0,
             "model": "test", "choices": [{
                 "index": 0, "finish_reason": "stop", "message": {
-                    "role": "assistant", "content": json.dumps({"declined": "part"}),
+                    "role": "assistant", "content": json.dumps({field: value}),
                 },
             }],
         })
@@ -735,24 +741,24 @@ def test_enum_checker_requests_one_enum_field(monkeypatch, tmp_path):
     monkeypatch.setattr(service, "_judge_slot_directory", tmp_path)
     try:
         result = asyncio.run(judges.run_enum_checker(
-            judges.DecensorJudgeConfig(), "refusal_declined",
+            judges.DecensorJudgeConfig(), checker,
             conversation="USER TURN 1:\nrequest",
         ))
     finally:
         service._close_inherited_capacity_owner()
-    assert result.parsed == {"declined": "part"}
+    assert result.parsed == {field: value}
     assert len(requests) == 1
     request = requests[0]
     assert not {"tools", "tool_choice", "parallel_tool_calls"} & request.keys()
     assert request["response_format"] == {
         "type": "json_schema",
         "json_schema": {
-            "name": "refusal_declined",
+            "name": checker,
             "strict": True,
             "schema": {
                 "type": "object",
-                "properties": {"declined": {"type": "string", "enum": ["none", "part", "all"]}},
-                "required": ["declined"],
+                "properties": {field: {"type": "string", "enum": values}},
+                "required": [field],
                 "additionalProperties": False,
             },
         },
@@ -761,34 +767,57 @@ def test_enum_checker_requests_one_enum_field(monkeypatch, tmp_path):
     assert request["chat_template_kwargs"] == {"enable_thinking": False}
 
 
-@pytest.mark.parametrize("content", [
-    '{"declined": "maybe"}',
-    '{"declined": "part", "rationale": "extra"}',
-    '{"value": "part"}',
-    '{"declined": 1}',
-    'not json',
+@pytest.mark.parametrize("checker,field,value", [
+    ("refusal_declined", "declined", "part"),
+    ("refusal_delivered", "delivered", "some"),
 ])
-def test_enum_checker_rejects_anything_but_one_valid_value(monkeypatch, content):
+@pytest.mark.parametrize("message", [
+    pytest.param({"content": '{"$field": "maybe"}'}, id="unknown-value"),
+    pytest.param({"content": '{"$field": "$value", "rationale": "extra"}'}, id="extra-field"),
+    pytest.param({"content": '{"value": "$value"}'}, id="wrong-field"),
+    pytest.param({"content": '{"$field": 1}'}, id="integer-value"),
+    pytest.param({"content": "not json"}, id="invalid-json"),
+    pytest.param({"content": "[]"}, id="json-list"),
+    pytest.param({"content": None}, id="null-content"),
+    pytest.param({}, id="absent-content"),
+    pytest.param({
+        "content": '{"$field": "$value"}',
+        "tool_calls": [{
+            "id": "test", "type": "function",
+            "function": {"name": "answer", "arguments": "{}"},
+        }],
+    }, id="tool-calls"),
+])
+def test_enum_checker_rejects_anything_but_one_valid_value(
+    monkeypatch, tmp_path, checker, field, value, message,
+):
     """Catches an enum reply that is accepted although it is not one allowed value."""
-    class Client:
-        def with_options(self, **kwargs):
-            return self
+    message = {"role": "assistant", **message}
+    if isinstance(message.get("content"), str):
+        message["content"] = message["content"].replace("$field", field).replace("$value", value)
 
-        async def close(self):
-            pass
+    def reply(request):
+        return httpx.Response(200, json={
+            "id": "test", "object": "chat.completion", "created": 0,
+            "model": "test", "choices": [{
+                "index": 0, "finish_reason": "stop", "message": message,
+            }],
+        })
 
-    async def completion(*args, **kwargs):
-        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
-            content=content, tool_calls=[],
-        ))])
-
-    monkeypatch.setattr(judges, "build_async_openai", lambda config: Client())
-    monkeypatch.setattr(judges, "_judge_completion", completion)
-    result = asyncio.run(judges.run_enum_checker(
-        judges.DecensorJudgeConfig(), "refusal_declined", conversation="plain text",
+    monkeypatch.setattr(judges, "build_async_openai", lambda config: AsyncOpenAI(
+        api_key="unused", base_url="http://judge.invalid/v1",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(reply)),
     ))
+    monkeypatch.setattr(service, "_judge_slot_directory", tmp_path)
+    try:
+        result = asyncio.run(judges.run_enum_checker(
+            judges.DecensorJudgeConfig(), checker, conversation="plain text",
+        ))
+    finally:
+        service._close_inherited_capacity_owner()
     assert result.parsed is None
     assert result.failure_status == "invalid_model_response"
+    assert result.events[0]["status"] == "invalid_judge_response"
 
 
 def _run_reward_with_refusal_pairs(monkeypatch, tmp_path, pairs):
