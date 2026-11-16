@@ -22,7 +22,7 @@ run_child = subprocess.run
 class CurrentInventoryTest(unittest.TestCase):
     def setUp(self):
         self.host = "nanbeige_b300_replacement"
-        self.config = "configs/nanbeige-decensor-r2"
+        self.config = "configs/nanbeige-decensor-r4-table"
         self.process = self.enterContext(mock.patch.object(
             training_ops, "_run_process", side_effect=AssertionError("remote process called")
         ))
@@ -148,31 +148,36 @@ class CurrentInventoryTest(unittest.TestCase):
 
     def test_native_config_and_deploy_destination_keep_profile_paths(self):
         """Catch native config reading or deployment falling back to old paths."""
-        selected = training_ops._config_dir(self.config, host=self.host)
-        self.assertEqual(selected["kind"], "native_rl")
-        self.assertEqual(selected["run_dir"],
-                         "/root/nanbeige-rl/prime-rl/outputs/nanbeige-decensor/"
-                         "nanbeige43-33b-decensor-tailrl-bf16-lora-r2")
-        self.assertEqual(training_ops._deploy_destination(f"{self.config}/rl.toml", self.host),
-                         f"/root/nanbeige-rl/deployment/{self.config}/rl.toml")
-        with mock.patch.object(training_ops, "_ssh", return_value=(0, '{"pid": 123}')) as ssh:
-            code, output = self.cli("start", selected["run"], "cold", self.config,
-                                    "--host", self.host)
-            self.assertEqual(code, 0, output)
-            self.assertIn("started on nanbeige_b300_replacement with pid 123", output)
-            self.assertEqual(ssh.call_args.args[0], self.host)
-            remote = shlex.split(ssh.call_args.args[1])
-            self.assertEqual(remote[remote.index("--config") + 1],
+        with (training_ops.repo_root / self.config / "rl.toml").open("rb") as stream:
+            fixture = tomllib.load(stream)
+        run = fixture["run"]["name"]
+        profile = training_ops.nodes["single_node"][self.host]
+        run_root = f"{profile['remote_repository']}/{fixture['output_dir']}"
+        with mock.patch.dict(profile, {"runs": run_root}):
+            selected = training_ops._config_dir(self.config, host=self.host)
+            self.assertEqual(selected["kind"], "native_rl")
+            self.assertEqual(selected["run"], run)
+            self.assertEqual(selected["run_dir"], f"{run_root}/{run}")
+            self.assertEqual(training_ops._deploy_destination(f"{self.config}/rl.toml", self.host),
                              f"/root/nanbeige-rl/deployment/{self.config}/rl.toml")
-            self.assertEqual(remote[remote.index("--cwd") + 1], "/root/nanbeige-rl/prime-rl")
-            self.assertEqual(json.loads(remote[remote.index("--launch-argv") + 1]),
-                             ["/usr/local/bin/uv", "run", "--no-sync", "rl", "@"])
-            ssh.reset_mock()
-            code, output = self.cli("start", selected["run"], "restart", self.config,
-                                    "--host", self.host)
-            self.assertEqual(code, 2)
-            self.assertIn("native runs support only a cold start", output)
-            ssh.assert_not_called()
+            with mock.patch.object(training_ops, "_ssh", return_value=(0, '{"pid": 123}')) as ssh:
+                code, output = self.cli("start", selected["run"], "cold", self.config,
+                                        "--host", self.host)
+                self.assertEqual(code, 0, output)
+                self.assertIn("started on nanbeige_b300_replacement with pid 123", output)
+                self.assertEqual(ssh.call_args.args[0], self.host)
+                remote = shlex.split(ssh.call_args.args[1])
+                self.assertEqual(remote[remote.index("--config") + 1],
+                                 f"/root/nanbeige-rl/deployment/{self.config}/rl.toml")
+                self.assertEqual(remote[remote.index("--cwd") + 1], "/root/nanbeige-rl/prime-rl")
+                self.assertEqual(json.loads(remote[remote.index("--launch-argv") + 1]),
+                                 ["/usr/local/bin/uv", "run", "--no-sync", "rl", "@"])
+                ssh.reset_mock()
+                code, output = self.cli("start", selected["run"], "restart", self.config,
+                                        "--host", self.host)
+                self.assertEqual(code, 2)
+                self.assertIn("native runs support only a cold start", output)
+                ssh.assert_not_called()
         self.process.assert_not_called()
 
     def test_deploy_uses_native_root_and_rejects_missing_legacy_roots(self):
@@ -182,7 +187,7 @@ class CurrentInventoryTest(unittest.TestCase):
 import contextlib, hashlib, io, json, subprocess, sys
 from unittest import mock
 import training_ops
-path = "configs/nanbeige-decensor-r2/rl.toml"
+path = "configs/nanbeige-decensor-r4-table/rl.toml"
 commands = []
 def process(command, **kwargs):
     commands.append(command)
@@ -211,8 +216,8 @@ print(json.dumps({"result": result, "error": error, "commands": commands}))
                     copies = [command for command in payload["commands"] if command[0] == "scp"]
                     self.assertEqual(len(copies), 1)
                     self.assertEqual(copies[0][-1],
-                                     "root@18.60.229.89:/root/nanbeige-rl/deployment/"
-                                     "configs/nanbeige-decensor-r2/rl.toml")
+                                     f"root@18.60.229.89:/root/nanbeige-rl/deployment/"
+                                     f"{self.config}/rl.toml")
                 else:
                     self.assertIn("legacy distributed inventory is not configured", payload["error"])
                     self.assertEqual(payload["commands"], [])

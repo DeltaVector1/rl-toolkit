@@ -8,15 +8,10 @@ I searched readable source, config, and Markdown files under the repository with
 
 `configs/nodes.toml` now has five tables: `hosts.blocked`, `selection`, two `single_node` profiles, and `judges.nanbeige`. The selected profile is `nanbeige_b300_replacement`. The profiles hold SSH details and paths; the B300 profile also holds a model ID and revision, GPU assignments, provider and rental IDs, cost, and launch command. The file has no central `ports`, `paths`, `models`, `containers`, or `inference` tables. It does not show current host access or billing.
 
-All 12 of 12 current TOML files under `configs/` hold machine or training assumptions (100%). The table names them and gives the main values they set.
-
 | Files | Fixed values |
 |---|---|
 | `configs/nodes.toml:1-45` | Blocked host `n79`, selected B300 profile, B300 and judge SSH details, paths, model ID and revision, GPU assignments, judge endpoint and model, provider and rental IDs, configured cost, and launch command. |
-| `configs/current/inference.toml`, `configs/current/orchestrator.toml`, `configs/current/trainer.toml` | GLM-5.2 path, eight-GPU parallel settings, 50 steps, 1,024 sequences per batch, 16 answers per prompt, 32,768 context tokens, 16,384 output tokens, and the `glm-decensor` run path. |
-| `configs/decensor/inference.toml`, `configs/decensor/orchestrator.toml`, `configs/decensor/trainer.toml` | Nearly the same GLM-5.2 topology and limits as `current`, with its own judge URLs and adapter options. The two sets differ in their user endpoint and adapter settings. |
 | `configs/general-agent/inference.toml`, `configs/general-agent/orchestrator.toml`, `configs/general-agent/trainer.toml` | The same eight-GPU topology, a 200-step run, 1,024 sequences per batch, 16,384 output tokens, and an initial adapter path from the earlier `glm-perf-2` run. |
-| `configs/nanbeige-decensor/rl.toml`, `configs/nanbeige-decensor-r2/rl.toml` | A pinned Nanbeige model revision, four training GPUs plus four inference GPUs, 500 steps, 65,536 context tokens, rank-128 LoRA, and separate run names. The learning rates differ. |
 
 These TOML values describe intended runs and profiles. They do not show that hosts or rentals remain available.
 
@@ -57,8 +52,7 @@ The table separates fixed service defaults from task-container paths.
 
 | Files | Fixed values |
 |---|---|
-| `environments/decensor/src/decensor_v1/judges.py:41`, `environments/decensor/src/decensor_v1/user.py:129` | Both default to the same external judge endpoint. The checked GLM TOML files set other URLs, so this endpoint applies when a caller omits `base_url`. |
-| `evals/decensor/calibrate_reasoning.py:66-69` | Fixes a Nanbeige run directory and node Python path. |
+| `environments/decensor-table/src/decensor_table_v1/judges.py:41`, `environments/decensor-table/src/decensor_table_v1/user.py:129`, `environments/decensor-levels/src/decensor_levels_v1/judges.py:41`, `environments/decensor-levels/src/decensor_levels_v1/user.py:129` | Both environments default the judge and user services to `http://198.13.252.41:40002/v1`. Their r4 TOML files set a different endpoint, so this default applies when a caller omits `base_url`. |
 | `environments/nemotron_instruction_following_v1/nemotron_instruction_following_v1/judging.py`, `environments/nemotron_knowledge_v1/nemotron_knowledge_v1/judge.py`, `environments/nemotron_reasoning_v1/nemotron_reasoning_v1/judge.py` | Use localhost port 8,000 as the default judge endpoint. These are local service defaults. |
 | `environments/nemotron_guard_v1/nemotron_guard_v1/judges.py:95` | Uses localhost port 8,000 as its default judge endpoint. |
 | `evals/refusals-classification/classifier_service.py:214`, `evals/refusals-classification/src/refusals_classifier_eval_v1/taskset.py:23` | The service and evaluator default to local classifier port 18,250. The evaluator endpoint is configurable, and the cleaned node config has no central classifier port. |
