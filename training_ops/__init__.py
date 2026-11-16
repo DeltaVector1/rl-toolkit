@@ -12901,7 +12901,6 @@ def _policy0_load_apply(plan: dict[str, object]) -> dict[str, object]:
 
 
 def _load_policy0_action(arguments: list[str]):
-    config_dir = "configs/trinity-decensor-experimental-fixed"
     mode = "plan"
     source_run = None
     source_adapter_dir = None
@@ -12928,7 +12927,9 @@ def _load_policy0_action(arguments: list[str]):
         else:
             positional.append(argument)
         index += 1
-    config_dir = positional[0] if positional else config_dir
+    if not positional:
+        raise Refused("load-policy0 requires a config directory")
+    config_dir = positional[0]
     mode = positional[1] if len(positional) > 1 else mode
     if len(positional) > 2:
         raise Refused("load-policy0 accepts one config directory and one mode")
@@ -13031,7 +13032,6 @@ def _prepare_policy0_action(arguments: list[str]):
 
 
 def _prepare_policy0_source_action(arguments: list[str]):
-    config_dir = "configs/trinity-decensor-experimental-fixed"
     mode = "plan"
     source = destination = None
     positional: list[str] = []
@@ -13052,8 +13052,9 @@ def _prepare_policy0_source_action(arguments: list[str]):
         else:
             positional.append(argument)
         index += 1
-    if positional:
-        config_dir = positional[0]
+    if not positional:
+        raise Refused("prepare-policy0-source requires a config directory")
+    config_dir = positional[0]
     if len(positional) > 1:
         mode = positional[1]
     if len(positional) > 2:
@@ -13384,7 +13385,7 @@ usage = f"""training-ops <action> [args]
                                 inventory or apply guarded broadcast retention;
                                 dry-run is the default
   qualify <name> [mode] [config-dir]  start a trainer-only config directory
-  load-policy0 [config-dir] [plan|apply] \
+  load-policy0 <config-dir> [plan|apply] \
     --source-run RUN --source-adapter-dir DIR --qualification-slot NAME
                                   verify and load one exact step-0 adapter
   load-qualified-adapter <canonical-config> [plan|apply] \
@@ -13394,7 +13395,7 @@ usage = f"""training-ops <action> [args]
     --source-adapter-dir DIR --source-reference-path FILE \
     [--expected-old-reference-sha256 SHA256 --expected-old-reference-size BYTES]
                                   preflight or stage policy-0 files
-  prepare-policy0-source [config-dir] [plan|apply] \
+  prepare-policy0-source <config-dir> [plan|apply] \
     --source-adapter-dir DIR --destination-adapter-dir DIR  correct one preserved adapter
   mounts                        list live-mounted source files
   stop                          stop the run but keep inference loaded

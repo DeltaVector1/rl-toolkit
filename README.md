@@ -5,14 +5,15 @@ and training tools.
 
 ## Layout
 
-- `environments/` holds `decensor`, `general-agent`, `ornith`, the five Nemotron
+- `environments/` holds `decensor-table`, `decensor-levels`, `general-agent`,
+  `ornith`, the five Nemotron
   v1 projects, `arcee-ifeval`, `mmlu`, and the Xiaomi environment repository.
 - `environments/pyproject.toml` defines the workspace for the five Nemotron
   v1 projects. Run their workspace commands from `environments/`.
 - `environments/xiaomi-envs/` has its own workspace. Run its workspace commands
   from that directory.
 - `configs/` holds training configurations and the node registry.
-- `evals/` holds evaluation code for `decensor` and the refusal classifier.
+- `evals/` holds evaluation code for the refusal classifier.
 - `training_ops/` holds the tools that monitor and control training runs.
 - `.agents/skills/` holds the repository's Codex skills.
 

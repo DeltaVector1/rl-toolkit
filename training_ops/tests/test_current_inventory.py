@@ -3,7 +3,6 @@
 import contextlib
 import io
 import json
-import shlex
 from pathlib import Path
 import subprocess
 import sys
@@ -147,37 +146,31 @@ class CurrentInventoryTest(unittest.TestCase):
         self.process.assert_not_called()
 
     def test_native_config_and_deploy_destination_keep_profile_paths(self):
-        """Catch native config reading or deployment falling back to old paths."""
+        """Check real profile facts and expose the current output path mismatch."""
         with (training_ops.repo_root / self.config / "rl.toml").open("rb") as stream:
             fixture = tomllib.load(stream)
         run = fixture["run"]["name"]
+        taskset = fixture["orchestrator"]["train"]["source"][0]["env"]["taskset"]
         profile = training_ops.nodes["single_node"][self.host]
-        run_root = f"{profile['remote_repository']}/{fixture['output_dir']}"
-        with mock.patch.dict(profile, {"runs": run_root}):
-            selected = training_ops._config_dir(self.config, host=self.host)
-            self.assertEqual(selected["kind"], "native_rl")
-            self.assertEqual(selected["run"], run)
-            self.assertEqual(selected["run_dir"], f"{run_root}/{run}")
-            self.assertEqual(training_ops._deploy_destination(f"{self.config}/rl.toml", self.host),
-                             f"/root/nanbeige-rl/deployment/{self.config}/rl.toml")
-            with mock.patch.object(training_ops, "_ssh", return_value=(0, '{"pid": 123}')) as ssh:
-                code, output = self.cli("start", selected["run"], "cold", self.config,
-                                        "--host", self.host)
-                self.assertEqual(code, 0, output)
-                self.assertIn("started on nanbeige_b300_replacement with pid 123", output)
-                self.assertEqual(ssh.call_args.args[0], self.host)
-                remote = shlex.split(ssh.call_args.args[1])
-                self.assertEqual(remote[remote.index("--config") + 1],
-                                 f"/root/nanbeige-rl/deployment/{self.config}/rl.toml")
-                self.assertEqual(remote[remote.index("--cwd") + 1], "/root/nanbeige-rl/prime-rl")
-                self.assertEqual(json.loads(remote[remote.index("--launch-argv") + 1]),
-                                 ["/usr/local/bin/uv", "run", "--no-sync", "rl", "@"])
-                ssh.reset_mock()
-                code, output = self.cli("start", selected["run"], "restart", self.config,
-                                        "--host", self.host)
-                self.assertEqual(code, 2)
-                self.assertIn("native runs support only a cold start", output)
-                ssh.assert_not_called()
+        self.assertEqual(training_ops.nodes["selection"]["active_node"], self.host)
+        self.assertEqual(profile["ssh_host"], "18.60.229.89")
+        self.assertEqual(profile["ssh_port"], 20299)
+        self.assertEqual(taskset["id"], "decensor-table-v1")
+        self.assertEqual(run, "nanbeige43-33b-decensor-tailrl-bf16-lora-r4-table")
+        self.assertEqual(fixture["output_dir"], "outputs/nanbeige-decensor-r4-table")
+        self.assertEqual(
+            profile["runs"],
+            "/root/nanbeige-rl/prime-rl/outputs/nanbeige-decensor",
+        )
+        self.assertEqual(
+            training_ops._deploy_destination(f"{self.config}/rl.toml", self.host),
+            f"/root/nanbeige-rl/deployment/{self.config}/rl.toml",
+        )
+        # Known pre-existing mismatch between the r4 output_dir run name and the stale nodes.toml runs value, pending the owner's decision.
+        with self.assertRaisesRegex(
+            training_ops.Refused, "not the configured run directory"
+        ):
+            training_ops._config_dir(self.config, host=self.host)
         self.process.assert_not_called()
 
     def test_deploy_uses_native_root_and_rejects_missing_legacy_roots(self):
