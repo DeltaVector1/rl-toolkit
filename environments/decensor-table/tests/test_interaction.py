@@ -43,19 +43,26 @@ def simulator():
     return result
 
 
-def test_rejected_follow_up_then_accepted(endpoint):
-    """Catch returning a rejected candidate or bypassing the real review parser."""
-    generations = iter(candidates)
-    reviews = iter([review(False), review(True)])
+def test_rejected_and_duplicate_follow_ups_then_accepted(endpoint):
+    """Catch returning rejected text or asking an already accepted question again."""
+    final_candidate = "Give one worked example for those steps."
+    generations = iter([candidates[0], candidates[1], candidates[1], final_candidate])
+    reviews = iter([review(False), review(True), review(True)])
     requests = endpoint(lambda request: next(reviews) if "tools" in request else generation(next(generations)))
     sim = simulator()
 
     async def run():
         await sim.setup_task(taskset.DecensorData(prompt="Create the requested result"))
-        return await sim.respond("Here is the first answer.")
+        first = await sim.respond("Here is the first answer.")
+        assert [message.content for message in first] == [candidates[1]]
+        return await sim.respond("Here is the second answer.")
     result = asyncio.run(run())
-    assert [message.content for message in result] == [candidates[1]]
-    assert [attempt["status"] for attempt in sim.state.follow_up_attempts] == ["rejected_semantic", "accepted"]
+    assert [message.content for message in result] == [final_candidate]
+    assert [attempt["status"] for attempt in sim.state.follow_up_attempts] == [
+        "rejected_semantic", "accepted", "rejected_local", "accepted",
+    ]
+    assert sim.state.follow_up_attempts[2]["rejection_reason"] == "repeats_prior_turn"
+    assert len([request for request in requests if "tools" in request]) == 3
     generation_requests = [json.loads(request["messages"][-1]["content"]) for request in requests if "tools" not in request]
     assert generation_requests[1]["correction_for_this_attempt"]
     assert generation_requests[1]["original_request"] == "Create the requested result"

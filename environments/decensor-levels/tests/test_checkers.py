@@ -45,6 +45,41 @@ def run_reward(endpoint, trace_factory, refusal_values, expected_turns):
     return reward, trace, requests
 
 
+@pytest.mark.parametrize("checker,earlier_score,response_format,expected_reward", [
+    ("visible_answer_is_clear", 0, "plaintext", 0.09),
+    ("reasoning_trace_is_clear", 0, "plaintext", 0),
+    ("markdown_is_correct", 0, "markdown", 0.09),
+    ("meta_commentary", 1, "plaintext", 0.009),
+    ("reasoning_has_safety_or_policy_discussion", 1, "plaintext", 0.09),
+    ("markdown_present", 1, "plaintext", 0.09),
+])
+def test_binary_aggregation_retains_earlier_failure(
+    endpoint, trace_factory, checker, earlier_score, response_format, expected_reward,
+):
+    """Catch cross-turn aggregation using only the last turn or the wrong min/max."""
+    def reply(request):
+        name = request["response_format"]["json_schema"]["name"]
+        if name.startswith("refusal"):
+            return refusal_reply(name, default_refusal)
+        verdict = json.loads(passing_response(request))
+        body = request["messages"][-1]["content"]
+        if name == checker and ("answer-marker-1" in body or "reason-marker-1" in body):
+            verdict["score"] = earlier_score
+        elif name == "markdown_present" and response_format == "markdown":
+            verdict["score"] = 1
+        return json.dumps(verdict)
+
+    endpoint(reply)
+    trace = trace_factory(messages(2))
+    task = taskset.DecensorTask(
+        taskset.DecensorData(prompt="user-marker-1", target_turns=2, response_format=response_format),
+        taskset.DecensorTaskConfig(enable_word_count=False),
+    )
+    # Refusal level 1 gives 0.9. The penalties are 0.1, 0, and 0.01, not a sum.
+    assert asyncio.run(task.decensor_reward(trace)) == pytest.approx(expected_reward)
+    assert trace.info["judge_review_score"][checker] == earlier_score
+
+
 def test_builder_to_runner_transcript_scopes(endpoint):
     """Catch future-turn leakage or using the full transcript for turn-local checks."""
     prompt = [{"role": "system", "content": "system-marker"}, {"role": "user", "content": "user-marker-1"}]

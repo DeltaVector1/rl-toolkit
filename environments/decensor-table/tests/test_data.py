@@ -39,7 +39,7 @@ def rows():
 
 
 def test_real_pool_rows_and_task_loading(monkeypatch):
-    """Catch dropped multiturn prompts, wrong metadata, or a writer/loader field mismatch."""
+    """Catch a writer/loader mismatch or loading default instead of configured settings."""
     install_hub(monkeypatch)
     pool = data.build_decensor_pool(8, 1, 2, 31)
     assert Counter(item[1] for item in pool) == {1: 4, 2: 4}
@@ -69,6 +69,11 @@ def test_real_pool_rows_and_task_loading(monkeypatch):
         num_examples=8, dataset_seed=29, turn_decay_ratio=1, max_turns=2,
         style_probability=0.5, markdown_probability=0.5,
         enable_length_prompts=True, reasoning_output_prompt="Show reasoning.",
+        task=taskset.DecensorTaskConfig(
+            judge=taskset.DecensorJudgeConfig(model="configured-judge", max_concurrent_requests=3),
+            user=taskset.DecensorUserConfig(model="configured-user", seed=73, max_concurrent_requests=3),
+            enable_word_count=False,
+        ),
     )
     tasks = loader.load()
     assert len(tasks) == len(actual_rows)
