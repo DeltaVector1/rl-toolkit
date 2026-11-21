@@ -147,7 +147,13 @@ coverage percentage do not show that the task works.
 
 - You will not write another SSH helper; `$training-ops` already has one.
 - You will read `configs/nodes.toml` when you need hosts, paths, ports,
-  containers, or topology.
+  containers, or topology. Use `[host.NAME]` for host settings and
+  `[run.NAME]` for the trainer, policy, and judge roles. Do not infer a
+  complete run from one reachable host.
+- You will use `training-ops status` for training progress and recorded
+  rollouts, and `training-ops debug inference` for serving evidence.
+  Unknown measurements do not prove success. Live actions require the
+  machine and boot identity recorded by an approved `check --pin`.
 - You will read other files only when the task needs them.
 
 ## Live work and measurements

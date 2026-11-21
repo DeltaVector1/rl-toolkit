@@ -5,20 +5,22 @@ Use the matching section for a reported fault and follow
 
 ## Inference does not generate
 
-A model-list response does not prove generation. Use `training_ops.engines()`.
-For a failed endpoint, use `training_ops.repair("engine:<host>")` only if its
-supervisor is not already restarting it.
+A model-list response does not prove generation. Use `debug inference` for
+raw service replies. An approved `--probe` sends a fixed generation request;
+its result does not prove the loaded adapter version. Inspect the serving
+process and supervisor before a separately approved restart.
 
 ## A supervisor stopped
 
-Check `training_ops.alive(pattern, host=host, log=log)` with the exact process
-pattern and log. If progress is stale, use `training_ops.repair("supervisors")`.
+Use `status` and the relevant `logs` command. Inspect the exact supervisor in
+an approved live check. The CLI does not inspect arbitrary supervisors or
+automatically restart them.
 
 ## A trainer worker stopped
 
-Find the first worker error. Do not restart one worker. Adapter-only resume
-resets the optimizer and must pass the saved-state checks in `start()`.
-If they fail, report the blocker; do not select a fresh run silently.
+Use `logs train` to find the first worker error. Do not restart one worker.
+The CLI has no adapter-only resume. A separate approved resume must check saved
+state and report any optimizer reset; do not select a fresh run silently.
 
 ## Rollouts stop at the end of a batch
 
@@ -30,8 +32,11 @@ Do not raise retry counts to hide a fault.
 
 ## Adapter update does not finish
 
-Check each configured endpoint and its adapter identity. Record the failed
-stage. Use the matching repair and its idle-request checks.
+Use `debug inference --deep` to inspect publication evidence and raw service
+replies. Rollout adapter versions remain unknown because no trace field is
+verified. The service schema is `UNCHECKED`, so do not infer loaded identity
+from an unverified field. Record the failed stage before a separately approved
+repair.
 
 ## GPU memory allocation fails
 
@@ -46,5 +51,6 @@ without authority or call high host-memory use an accounting error.
 
 ## A source change has no effect
 
-Check `training_ops.mounted_files()`, the loaded version, and any needed
-restart. Do not copy container source into the repository.
+Verify the loaded revision and mounted source in a separate approved live
+check. `push` alone does not reload a process. Do not copy container source
+into the repository.

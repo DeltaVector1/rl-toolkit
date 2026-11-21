@@ -1,11 +1,9 @@
 """Serve native rollout rewards and recorded training metrics without dependencies."""
 
 import argparse
-import inspect
 import json
 import math
 from pathlib import Path
-import shlex
 import sys
 import threading
 import time
@@ -178,22 +176,9 @@ class RunData:
     def read(self):
         if not self.node:
             return read_delta(self.root, self.cursors)
-        # All remote reads use the existing repository transport and inventory.
-        import training_ops
-        from training_ops.runtime.node_registry import profile
-        settings = profile(training_ops.nodes, self.node)
-        if settings is None:
-            raise ValueError(f"Node profile is not registered: {self.node}")
-        training_ops._check_host(settings["ssh_host"])
-        source = inspect.getsource(read_delta) + "\nimport json\nprint(json.dumps(read_delta(" + repr(self.root) + ", " + repr(self.cursors) + "), allow_nan=False))\n"
-        command = shlex.join([settings.get("python", "python3"), "-c", source])
-        code, output = training_ops._ssh(self.node, command, timeout=90)
-        if code:
-            raise ValueError(f"Read from {self.node} failed (exit {code}): {output[-400:]}")
-        try:
-            return json.loads(output)
-        except ValueError as error:
-            raise ValueError(f"Read from {self.node} did not return valid data") from error
+        from training_ops.nodes import load
+        from training_ops.transport import request
+        return request(load(), self.node, "viewer", root=self.root, cursors=self.cursors)
 
     def snapshot(self, force=False):
         with self.lock:

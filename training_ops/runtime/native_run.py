@@ -4,9 +4,10 @@ The reader (`training_ops/runtime/watch_native_rollouts.py`) accepts a run only
 when `<run>/launcher/ops/manifest.json` and `process.json` agree on the run name
 and output directory, the manifest command contains `rl @`, and the recorded
 process is alive with the same start ticks. This launcher takes one exclusive
-lock per run, refuses a duplicate start while the first process is alive, writes
-the records, and removes a dead process record with a `result.json` when the
-child exits before it starts training.
+lock per run, refuses a duplicate start while the recorded process group has
+live members, and writes the records. If the child exits before it starts
+training, the launcher writes `result.json` and removes the process record only
+when no live group members remain.
 """
 
 from __future__ import annotations
@@ -24,19 +25,37 @@ import time
 RUN_PATTERN = r"[A-Za-z0-9_-]+"
 
 
+def process(pid: int | str) -> dict | None:
+    try:
+        fields = Path(f"/proc/{int(pid)}/stat").read_text().rsplit(")", 1)[1].split()
+        return {"pid": int(pid), "state": fields[0], "pgid": int(fields[2]),
+                "start_ticks": fields[19]}
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+
+
+def group_members(pgid: int) -> list[dict]:
+    members = []
+    for path in Path("/proc").iterdir():
+        if path.name.isdigit():
+            item = process(path.name)
+            if item and item["pgid"] == pgid:
+                members.append(item)
+    return members
+
+
 def alive(state: dict) -> bool:
     """Return True when the recorded pid is alive and still the same process."""
     try:
-        pid = int(state["pid"])
-        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-        return fields[0] != "Z" and fields[19] == str(state["start_ticks"])
+        current = process(state["pid"])
+        return bool(current and current["state"] != "Z"
+                    and current["start_ticks"] == str(state["start_ticks"]))
     except (OSError, ValueError, KeyError, IndexError):
         return False
 
 
 def start_ticks(pid: int) -> str:
-    fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-    return fields[19]
+    return process(pid)["start_ticks"]
 
 
 def safe_path(value: str, what: str) -> Path:
@@ -113,6 +132,15 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
+        if state is not None and any(
+            item["state"] != "Z" for item in group_members(int(state["pgid"]))
+        ):
+            print(
+                f"run {args.run} still has live members in process group {state['pgid']}; "
+                "start refused",
+                file=sys.stderr,
+            )
+            return 2
         process_path.unlink(missing_ok=True)
 
         if not config.is_file():
@@ -139,9 +167,12 @@ def main(argv: list[str] | None = None) -> int:
 
         state = {
             "pid": child.pid,
+            "pgid": os.getpgid(child.pid),
             "start_ticks": start_ticks(child.pid),
             "started_at": time.time(),
             "run": args.run,
+            "machine_id": Path("/etc/machine-id").read_text().strip(),
+            "boot_id": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
         }
         manifest = {
             "run": args.run,
@@ -151,12 +182,12 @@ def main(argv: list[str] | None = None) -> int:
         (ops / "manifest.json").write_text(json.dumps(manifest, sort_keys=True) + "\n")
         process_path.write_text(json.dumps(state, sort_keys=True) + "\n")
 
-        # Recheck after publishing, so a child that exits immediately leaves a
-        # result record and no dead process record.
+        # Recheck after publishing. Surviving workers still need this record.
         time.sleep(0.2)
         returncode = child.poll()
         if returncode is not None:
-            process_path.unlink(missing_ok=True)
+            if not any(item["state"] != "Z" for item in group_members(state["pgid"])):
+                process_path.unlink(missing_ok=True)
             write_result(ops, returncode, "launcher exited before it started")
             print(
                 f"launcher exited before it started with code {returncode}",

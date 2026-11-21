@@ -103,11 +103,11 @@ I searched readable source, config, and Markdown files under the repository with
 
 #### Host and run configuration
 
-`configs/nodes.toml` now has five tables: `hosts.blocked`, `selection`, two `single_node` profiles, and `judges.nanbeige`. The selected profile is `nanbeige_b300_replacement`. The profiles hold SSH details and paths; the B300 profile also holds a model ID and revision, GPU assignments, provider and rental IDs, cost, and launch command. The file has no central `ports`, `paths`, `models`, `containers`, or `inference` tables. It does not show current host access or billing.
+Historical: before the CLI rebuild, `configs/nodes.toml` had five tables: `hosts.blocked`, `selection`, two `single_node` profiles, and `judges.nanbeige`. The selected profile was `nanbeige_b300_replacement`. The profiles recorded SSH details and paths; the B300 profile also recorded a model ID and revision, GPU assignments, provider and rental IDs, cost, and launch command. The CLI rebuild moved host settings to `host`, exclusions to `guard.blocked`, and distributed run roles to `run`. It preserved the configured values. The file does not show current host access or billing.
 
 | Files | Fixed values |
 |---|---|
-| `configs/nodes.toml:1-45` | Blocked host `n79`, selected B300 profile, B300 and judge SSH details, paths, model ID and revision, GPU assignments, judge endpoint and model, provider and rental IDs, configured cost, and launch command. |
+| `configs/nodes.toml:1-45` (historical table layout) | Blocked host `n79`, selected B300 profile, B300 and judge SSH details, paths, model ID and revision, GPU assignments, judge endpoint and model, provider and rental IDs, configured cost, and launch command. |
 | `configs/general-agent/inference.toml`, `configs/general-agent/orchestrator.toml`, `configs/general-agent/trainer.toml` | The same eight-GPU topology, a 200-step run, 1,024 sequences per batch, 16,384 output tokens, and an initial adapter path from the earlier `glm-perf-2` run. |
 
 These TOML values describe intended runs and profiles. They do not show that hosts or rentals remain available.
@@ -118,7 +118,7 @@ The table gives the main runtime files and the values they fix or read.
 
 | Files | Fixed values and use |
 |---|---|
-| `training_ops/__init__.py:80-208` | Reads the current node file, defaults to `configs/general-agent`, and keeps optional legacy table lookups. It fixes a B2 interpreter fallback, trainer image, timing limits, Trinity source hashes, and file sizes. Timing limits include 600 seconds for trainer compute, 720 seconds for rollout, 900 seconds for inference startup, and 50 completed steps for final validation. These values overlap `docs/reference.md#acceptance-gates`. |
+| `training_ops/__init__.py:80-208` (removed; historical) | Read the node file, defaulted to `configs/general-agent`, and included optional legacy table lookups. It fixed a B2 interpreter fallback, trainer image, timing limits, Trinity source hashes, and file sizes. Timing limits included 600 seconds for trainer compute, 720 seconds for rollout, 900 seconds for inference startup, and 50 completed steps for final validation. These historical values overlap `docs/reference.md#acceptance-gates`; the new CLI does not implement those acceptance checks. |
 | `training_ops/runtime/model_seed_lan.sh:4-32` | Fixes a Trinity model path, seed service address and port, seven target addresses, 81 model shards, and 96 top-level files. The model and state paths have local overrides. These addresses do not appear in the shortened node config. |
 | `training_ops/runtime/china/cluster.sh:4-57,121-180,4267` | Fixes the trainer image, `vlan130`, NCCL and Gloo settings, container limits, and a trainer tunnel address. It checks for one Trinity model path. The script gets trainer node order from launch settings. |
 | `training_ops/runtime/china/pull_rollout_batches.sh:27-33` | Has a B2 Python path fallback and transfer limits. It caps workers at 32 and the download threshold at 1 TiB. The current node file has no rollout transfer table. |
@@ -127,7 +127,7 @@ The table gives the main runtime files and the values they fix or read.
 | `training_ops/runtime/adapter_cache_cleanup.py`, `training_ops/runtime/watch_native_rollouts.py` | Parse configured health ports or URLs and use loopback for local probes. These files do not hold a fixed remote host or port. |
 | `training_ops/runtime/reward_viewer.py:280-281` | Binds to `0.0.0.0` and requires a port argument. |
 | `other/rollout_viewer.py:1568-1569` | Binds to `0.0.0.0` on port 8,787 by default. |
-| `training_ops/tests/test_current_inventory.py` | Asserts the current node inventory shape and B300 profile values. These literals are test expectations. |
+| `training_ops/tests/test_current_inventory.py` (removed; historical) | Asserted the old node inventory shape and B300 profile values. These literals were test expectations. |
 | `training_ops/runtime/h200/start_orchestrator.sh:17-20` | Fixes the deployment root, training environment path, and default general-agent config. Later code reads ports, containers, models, and inference profiles from `configs/nodes.toml`; those tables are now absent. |
 | `training_ops/runtime/h200/start_inference.sh:4-65` | Fixes a default model path and deployment root. It reads `adapter_transport`, `ports`, and `inference` tables from `configs/nodes.toml`; those tables are now absent. |
 | `training_ops/runtime/h200/start_refusals_classifier.sh:4-40` | Fixes the model directory, container name, pinned vLLM image, GPU 0, batch size 32, and 20 ms batch wait. It reads `ports.refusal_classifier`, which is absent from `configs/nodes.toml`. |

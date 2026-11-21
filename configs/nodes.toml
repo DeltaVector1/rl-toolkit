@@ -1,10 +1,11 @@
-[hosts]
+[guard]
 blocked = ["n79"]
 
 [selection]
 active_node = "nanbeige_b300_replacement"
+active_run = "nanbeige-decensor-r4-table"
 
-[single_node.nanbeige_b300_replacement]
+[host.nanbeige_b300_replacement]
 ssh_host = "18.60.229.89"
 ssh_port = 20299
 ssh_user = "root"
@@ -12,7 +13,7 @@ ssh_identity_file = "/home/mango/.ssh/id_ed25519"
 python = "/usr/bin/python3"
 storage_root = "/root/nanbeige-rl"
 remote_repository = "/root/nanbeige-rl/prime-rl"
-runs = "/root/nanbeige-rl/prime-rl/outputs/nanbeige-decensor"
+runs_dir = "/root/nanbeige-rl/prime-rl/outputs/nanbeige-decensor"
 model_cache = "/workspace/hf/hub"
 model = "Nanbeige/Nanbeige4.3-33B"
 model_revision = "df919e1e2cf077a22204c78b6c826bf3db18bc08"
@@ -30,16 +31,32 @@ launch_kind = "native_rl"
 deployment_root = "/root/nanbeige-rl/deployment"
 launch_argv = ["/usr/local/bin/uv", "run", "--no-sync", "rl", "@"]
 
-[single_node.nanbeige_judge]
+[host.nanbeige_judge]
 ssh_host = "103.175.197.21"
 ssh_port = 30300
 ssh_user = "root"
 ssh_identity_file = "/home/mango/.ssh/h200_rollout_ed25519"
 python = "/usr/bin/python3"
-runs = "/root/glm52-rl/runs"
+runs_dir = "/root/glm52-rl/runs"
 
 [judges.nanbeige]
 host = "103.175.197.21"
 ssh_node = "nanbeige_judge"
+api_url = "http://103.175.197.21:30005/v1"
+model = "RedHatAI/gemma-4-26B-A4B-it-FP8-dynamic"
+
+[run.nanbeige-decensor-r4-table.trainer]
+host = "nanbeige_b300_replacement"
+root = "/root/nanbeige-rl/prime-rl/outputs/nanbeige-decensor-r4-table"
+
+[run.nanbeige-decensor-r4-table.policy]
+host = "nanbeige_b300_replacement"
+root = "/root/nanbeige-rl/prime-rl/outputs/nanbeige-decensor-r4-table"
+api_url = "http://127.0.0.1:8000/v1"
+model = "Nanbeige/Nanbeige4.3-33B"
+
+[run.nanbeige-decensor-r4-table.judge]
+host = "nanbeige_judge"
+root = "/root/glm52-rl/runs"
 api_url = "http://103.175.197.21:30005/v1"
 model = "RedHatAI/gemma-4-26B-A4B-it-FP8-dynamic"

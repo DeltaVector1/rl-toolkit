@@ -20,15 +20,43 @@ and training tools.
 ## Training runtime
 
 Native runs use a separate PRIME-RL checkout on the configured node. The node
-registry in `configs/nodes.toml` records the run directory, deployment directory,
-and launch command. This repository does not include that checkout.
+inventory in `configs/nodes.toml` records hosts and the trainer, policy, and judge
+roles for each run. This repository does not include the PRIME-RL checkout.
 
 Use `uv run training-ops --help` to list the local commands. Read `AGENTS.md`
 and the `training-ops` skill before live operations.
 
+These commands use the active run unless a run or host is specified:
+
+```text
+uv run training-ops nodes [list|add|use|rm] [NAME]
+uv run training-ops check [HOST|RUN] [--pin]
+uv run training-ops status [--run RUN] [--json]
+uv run training-ops watch [--run RUN] [--every SECONDS]
+uv run training-ops logs train|orch [--run RUN] [-n LINES] [--follow]
+uv run training-ops debug inference [--run RUN] [--deep] [--probe]
+uv run training-ops start RUN --config DIR
+uv run training-ops stop [--run RUN]
+uv run training-ops push FILE [--node HOST] [--to ABSOLUTE_PATH]
+```
+
+Read commands accept `--json`. `nodes add` uses repeated `--set KEY=VALUE`
+arguments with TOML values. `nodes use` selects a registered host or run.
+`check --pin` records machine and boot identity; live actions refuse an identity
+change. `start` requires a registered run and refuses when the configured
+`output_dir` parent differs from the host's `runs_dir`. The checked-in active
+run currently has that mismatch; this intended refusal requires an approved
+inventory or run-config correction before launch.
+
+`status` measures training progress and recorded rollouts, not inference
+versions or optimizer consumption. `debug inference` prints service replies
+with schema `UNCHECKED`; the optional generation comparison is not a verdict.
+Exit codes are 0 for success, 1 for a measured fault, 2 for a configuration
+error, and 3 when the command cannot measure its result.
+
 ## Tests
 Run these commands from the repository root; each project uses its own environment.
-- `uv run python training_ops/tests/run_local.py`
+- `uv run --extra test python training_ops/tests/run_local.py`
 - `uv run --project environments/decensor-levels --extra test pytest environments/decensor-levels/tests`
 - `uv run --project environments/decensor-table --extra test pytest environments/decensor-table/tests`
 - `uv run --isolated --no-project --with-editable 'environments/general-agent[test]' pytest environments/general-agent/tests`

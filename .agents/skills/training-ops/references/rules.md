@@ -3,33 +3,38 @@
 ## Authority and safety
 
 Repository safety limits in `AGENTS.md` apply. Also exclude every host in
-`hosts.blocked` in `configs/nodes.toml`. Never forward `PRIME_BATCH_CACHE`.
+`guard.blocked` in `configs/nodes.toml`. Never forward `PRIME_BATCH_CACHE`.
 Use one operator for a live test. Do not edit its source during the test.
 
-Use only the approved run name, settings, and live actions. Needed repairs
-and restarts for current neutral GLM speed tests are approved. Other stops,
-restarts, run names, or setting changes need the owner's task-specific approval;
-do not ask again for actions already approved.
-Repair only a matching fault reported by `training_ops.status()`.
+Use only the approved run name, settings, and live actions. Stops, restarts,
+repairs, and setting changes need the owner's task-specific approval; do not
+ask again for actions already approved. Repair only the reported fault.
+The CLI has no automatic repair command.
 
 ## Deploy and start
 
 Before a deploy or start, verify the required source files and recursive
 imports, mounts, patches, remote file modes, and exact container identities
-together. Check cleanup targets before a restart. Use `deploy()` with the
-configured destinations or an explicit node list. A `prime-rl/` file must be
-mounted on each selected host, even with explicit nodes.
+together. Check cleanup targets before a restart. `push FILE --node HOST
+--to ABSOLUTE_PATH` copies one file; it does not verify mounts or restart
+services. A changed file must be mounted or installed on each affected host.
 
-Use `start()` with the approved run, mode, and configuration. Cold start
-creates orchestrator control before trainer launch;
-adapter-only resume starts the trainer before the orchestrator. Resume must
-agree on the next batch and exact stable policy, reject active cached rollout
-binaries, and report any optimizer reset. Do not silently fall back to a cold
-start. Preserve useful adapter partials and stable adapters unless corrupt.
+Use `start RUN --config DIR` with the approved registered run and configuration.
+The run config's `output_dir` determines the run directory. Its parent must
+equal the trainer host's `runs_dir`, and the result must equal the registered
+trainer root. A mismatch intentionally refuses the launch; do not change
+inventory just to bypass the check.
 
-Adapter-only resume needs the Python API; the CLI cannot pass its arguments:
-`training_ops.start(run, mode="restart", config_dir=config,
-resume_adapter=adapter, resume_step=step)`.
+Before a live action, use an approved `check --pin` to record the machine and
+boot identity. `start`, `stop`, and `push` recheck that identity. A changed
+identity requires review before another pin. `stop` also checks the recorded
+process start time and process group, then reports stopped and surviving
+processes. Keep logs and checkpoints.
+
+The CLI does not implement adapter-only resume. Do not silently substitute a
+cold start. A separate approved resume procedure must agree on the next batch
+and stable policy, reject active cached rollout binaries, and report optimizer
+resets. Preserve useful adapter partials and stable adapters unless corrupt.
 
 Apply the [acceptance gates](../../../../docs/reference.md#acceptance-gates).
 Record the first failure and measured state.
@@ -37,12 +42,16 @@ A permitted isolated rollout replacement is not a run stop.
 Do not hide terminal failures with more retries. After a source fix, review
 its checks and verify the accepted commit before another live test.
 A cached adapter does not qualify a new update, transfer, load, or parity path.
-Treat `run_on_hosts()` as a write unless its command is clearly read-only.
+Treat a separate remote command as a write unless it is clearly read-only.
 
 ## Measurements and monitoring
 
-Use `training_ops.watch()` in the foreground for the requested duration. Set
-`every` to 600 seconds or less; do not use a background thread or process.
+Use `uv run training-ops watch` in the foreground for the requested duration.
+Set `--every` to 600 seconds or less; do not use a background thread or process.
+The command stops with a nonzero exit on a measured fault or an unknown result.
+`status` does not prove optimizer consumption, serving versions, or learning
+quality. `debug inference` prints unverified serving replies; a generation
+comparison is a signal, not a verdict.
 
 Report trainer compute, rollout collection, waiting, judging, adapter
 preparation, transfer, loading, and full-weight transfer separately. Separate
@@ -51,6 +60,5 @@ times. Label estimates. A network timeout is a failed test: report bytes,
 elapsed time, and errors before giving a cause.
 
 Warn before copying the 755,632,050,320-byte GLM model (about 704 GiB). Keep its
-copy time separate from training, adapter, and rollout time. If `reward()`
-says `inside the noise`, report that the measured change is too small to show
-improvement or decline.
+copy time separate from training, adapter, and rollout time. Report reward
+changes only from a separate measurement with its data, code, and uncertainty.

@@ -5,6 +5,9 @@ description = "Status, reward analysis, repair, and launch control for the train
 requires-python = ">=3.11"
 dependencies = []
 
+[project.optional-dependencies]
+test = ["pytest"]
+
 [project.scripts]
 training-ops = "training_ops:cli"
 

@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 from unittest import mock
 
-import training_ops
+from training_ops import control, transport
 
 installed = False
 
@@ -41,21 +41,21 @@ def install():
     finally:
         library.seccomp_release(context)
 
-    original_process = training_ops._run_process
-    original_ssh = training_ops._ssh
+    original_process = transport.execute
+    original_ssh = transport.ssh
     def process(*args, **kwargs):
-        if not isinstance(training_ops.subprocess.Popen, mock.Mock):
+        if not isinstance(transport.subprocess.Popen, mock.Mock):
             raise AssertionError("unmocked training_ops process execution is forbidden")
         return original_process(*args, **kwargs)
     def ssh(*args, **kwargs):
-        if not isinstance(training_ops._run_process, mock.Mock) and not isinstance(training_ops.subprocess.Popen, mock.Mock):
+        if not isinstance(transport.execute, mock.Mock) and not isinstance(transport.subprocess.Popen, mock.Mock):
             raise AssertionError("unmocked training_ops SSH is forbidden")
         return original_ssh(*args, **kwargs)
     def deploy(*args, **kwargs):
         raise AssertionError("unmocked deployment is forbidden")
-    training_ops._run_process = process
-    training_ops._ssh = ssh
-    training_ops.deploy = deploy
+    transport.execute = process
+    transport.ssh = ssh
+    control.push = deploy
 
     def audit(event, arguments):
         if event == "subprocess.Popen":
