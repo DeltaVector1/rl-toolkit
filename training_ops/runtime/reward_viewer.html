@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Reward distribution</title>
+<style>
+:root{color-scheme:dark;font-family:Inter,ui-sans-serif,system-ui,sans-serif;background:#000;color:#eee}
+*{box-sizing:border-box}
+body{margin:0;padding:28px}
+.card{max-width:1350px;margin:0 auto;background:#0a0a0b;border:1px solid #29292c;border-radius:7px;padding:22px 24px 14px}
+header{display:flex;justify-content:space-between;align-items:center;gap:18px;margin-bottom:14px}
+h1{font-size:16px;font-weight:500;margin:0 0 8px}
+#steps{font-size:14px;color:#99999f}
+nav{display:flex;gap:8px}
+button{width:36px;height:34px;background:#171719;border:1px solid #343438;border-radius:5px;color:#ddd;font:20px system-ui;cursor:pointer}
+button:hover{border-color:#8060c7;background:#221b30}
+button:disabled{opacity:.3;cursor:default}
+svg{display:block;width:100%;height:auto;min-width:0}
+svg text{fill:#99999f;font-size:13px;pointer-events:none}
+.grid{stroke:#232326;stroke-width:1}
+.axis{stroke:#515157;stroke-width:1}
+.bar{fill:#8059df;pointer-events:none}
+.bar.active{fill:#a17cf4}
+.bin-hit{fill:transparent;pointer-events:all;cursor:crosshair;outline:none}
+#error{color:#e6a3a8;font-size:13px;margin-top:10px}
+#tooltip{position:fixed;z-index:2;padding:10px 13px;background:#242126;border:1px solid #655477;border-radius:5px;color:#eee;font-size:13px;line-height:1.6;white-space:pre-line;pointer-events:none;box-shadow:0 4px 20px #0008}
+@media(max-width:600px){body{padding:12px}.card{padding:17px 12px 10px}header{gap:10px}h1{font-size:15px}}
+</style>
+</head>
+<body>
+<main class="card">
+<header><div><h1>Reward distribution</h1><div id="steps">Loading…</div></div><nav aria-label="Training step windows"><button id="previous" aria-label="Previous ten steps" disabled>←</button><button id="next" aria-label="Next ten steps" disabled>→</button></nav></header>
+<svg id="histogram" viewBox="0 0 1000 390" role="img" aria-label="Reward distribution by rollout count"></svg>
+<div id="error" role="alert" hidden></div>
+</main>
+<div id="tooltip" role="status" hidden></div>
+<script>
+'use strict';
+const el=id=>document.getElementById(id);
+const svgNamespace='http://www.w3.org/2000/svg';
+let records=[], windowStart=null, firstWindow=0, latestWindow=0;
+let reading=false;
+let highlightedBar=null;
+const binCount=20;
+const countText=value=>value.toLocaleString('en-US');
+function rewardText(value){
+  if(value===0)return '0.000';
+  if(Math.abs(value)<.0001)return value.toExponential(2);
+  return value.toLocaleString('en-US',{minimumFractionDigits:3,maximumFractionDigits:6});
+}
+function add(tag,attributes,text){
+  const node=document.createElementNS(svgNamespace,tag);
+  for(const [name,value]of Object.entries(attributes))node.setAttribute(name,value);
+  if(text!==undefined)node.textContent=text;
+  el('histogram').append(node);
+  return node;
+}
+function attachTooltip(node,text,bar){
+  const box=el('tooltip');
+  const show=event=>{
+    if(highlightedBar)highlightedBar.classList.remove('active');
+    highlightedBar=bar;bar.classList.add('active');
+    box.textContent=text;box.hidden=false;
+    const rect=node.getBoundingClientRect();
+    const x=event.clientX??rect.x+rect.width/2,y=event.clientY??rect.y;
+    box.style.left=Math.max(8,Math.min(window.innerWidth-box.offsetWidth-10,x+14))+'px';
+    box.style.top=Math.max(8,Math.min(window.innerHeight-box.offsetHeight-10,y+12))+'px';
+  };
+  const hide=()=>{
+    if(highlightedBar!==bar)return;
+    bar.classList.remove('active');highlightedBar=null;box.hidden=true;
+  };
+  node.addEventListener('pointerenter',show);
+  node.addEventListener('pointermove',show);
+  node.addEventListener('focus',show);
+  node.addEventListener('pointerleave',hide);
+  node.addEventListener('blur',hide);
+}
+function draw(){
+  const svg=el('histogram');svg.replaceChildren();el('tooltip').hidden=true;highlightedBar=null;
+  const selected=records.filter(row=>row.step>=windowStart&&row.step<windowStart+10);
+  let first=null,last=null;
+  for(const row of selected){first=first===null?row.step:Math.min(first,row.step);last=last===null?row.step:Math.max(last,row.step)}
+  el('steps').textContent=first===null?'No recorded steps':first===last?`Step ${first}`:`Steps ${first}–${last}`;
+  el('previous').disabled=windowStart===null||windowStart<=firstWindow;
+  el('next').disabled=windowStart===null||windowStart>=latestWindow;
+  const bins=Array.from({length:binCount},(_,index)=>({low:index/binCount,high:(index+1)/binCount,count:0}));
+  let outside=0;
+  for(const row of selected){
+    if(row.status!=='valid'||!Number.isFinite(row.reward))continue;
+    if(row.reward<0||row.reward>1){outside++;continue}
+    const index=row.reward===1?binCount-1:Math.floor(row.reward*binCount);
+    bins[index].count++;
+  }
+  el('error').hidden=outside===0;
+  if(outside)el('error').textContent=`${countText(outside)} rewards fall outside 0–1.`;
+  let highest=0;for(const bin of bins)highest=Math.max(highest,bin.count);
+  const yTop=Math.max(4,Math.ceil(highest/4)*4);
+  const narrow=window.innerWidth<600;
+  const width=narrow?520:1000,height=390,left=66,right=25,top=34,bottom=61;
+  const plotWidth=width-left-right,plotHeight=height-top-bottom;
+  svg.setAttribute('viewBox',`0 0 ${width} ${height}`);
+  for(let tick=0;tick<=4;tick++){
+    const value=yTop*tick/4,y=top+plotHeight-plotHeight*tick/4;
+    add('line',{x1:left,x2:left+plotWidth,y1:y,y2:y,class:'grid'});
+    add('text',{x:left-12,y:y+4,'text-anchor':'end'},countText(value));
+    const reward=tick/4;
+    add('text',{x:left+plotWidth*tick/4,y:top+plotHeight+24,'text-anchor':'middle'},String(reward));
+  }
+  add('line',{x1:left,x2:left+plotWidth,y1:top+plotHeight,y2:top+plotHeight,class:'axis'});
+  add('text',{x:left,y:15},'Rollouts');
+  add('text',{x:left+plotWidth/2,y:height-6,'text-anchor':'middle'},'Reward');
+  for(let index=0;index<bins.length;index++){
+    const {count,low:start,high:end}=bins[index];
+    const text=`Reward ${rewardText(start)}–${rewardText(end)}\n${countText(count)} rollouts`;
+    const bar=add('rect',{x:left+plotWidth*(index+.1)/bins.length,
+      y:top+plotHeight-plotHeight*count/yTop,width:plotWidth*.8/bins.length,
+      height:plotHeight*count/yTop,class:'bar','aria-label':text});
+    const target=add('rect',{x:left+plotWidth*index/bins.length,y:top,
+      width:plotWidth/bins.length,height:plotHeight,class:'bin-hit',tabindex:0,'aria-label':text});
+    attachTooltip(target,text,bar);
+  }
+  if(!highest)add('text',{x:left+plotWidth/2,y:top+plotHeight/2,'text-anchor':'middle'},'No valid rewards in these steps');
+}
+async function refresh(){
+  if(reading)return;reading=true;
+  try{
+    const response=await fetch('/api/data',{cache:'no-store'}),data=await response.json();
+    if(!response.ok)throw Error(data.error||`Server returned ${response.status}`);
+    const followLatest=windowStart===null||windowStart===latestWindow;
+    records=data.records.filter(row=>Number.isInteger(row.step));
+    let minimumStep=null,maximumStep=null;
+    for(const row of records){
+      minimumStep=minimumStep===null?row.step:Math.min(minimumStep,row.step);
+      maximumStep=maximumStep===null?row.step:Math.max(maximumStep,row.step);
+    }
+    firstWindow=minimumStep===null?0:Math.floor(minimumStep/10)*10;
+    latestWindow=maximumStep===null?0:Math.floor(maximumStep/10)*10;
+    windowStart=followLatest?latestWindow:Math.max(firstWindow,Math.min(latestWindow,windowStart));
+    el('error').hidden=true;draw();
+  }catch(error){el('error').textContent=`Cannot read rewards: ${error.message}`;el('error').hidden=false}
+  finally{reading=false}
+}
+function move(amount){windowStart=Math.max(firstWindow,Math.min(latestWindow,windowStart+amount));draw()}
+el('previous').addEventListener('click',()=>move(-10));
+el('next').addEventListener('click',()=>move(10));
+window.addEventListener('resize',draw);
+setInterval(refresh,30000);
+refresh();
+</script>
+</body>
+</html>
