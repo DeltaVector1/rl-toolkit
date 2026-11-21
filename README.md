@@ -26,6 +26,14 @@ and launch command. This repository does not include that checkout.
 Use `uv run training-ops --help` to list the local commands. Read `AGENTS.md`
 and the `training-ops` skill before live operations.
 
+## Tests
+Run these commands from the repository root; each project uses its own environment.
+- `uv run python training_ops/tests/run_local.py`
+- `uv run --project environments/decensor-levels --extra test pytest environments/decensor-levels/tests`
+- `uv run --project environments/decensor-table --extra test pytest environments/decensor-table/tests`
+- `uv run --isolated --no-project --with-editable 'environments/general-agent[test]' pytest environments/general-agent/tests`
+The general-agent command currently fails because its resolved `verifiers` dependency has no `verifiers.types`.
+
 ## Legacy source archive
 
 The branch `archive/prime-rl-legacy-20261103` preserves the full repository tree at
