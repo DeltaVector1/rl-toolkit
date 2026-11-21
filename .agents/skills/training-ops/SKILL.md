@@ -23,8 +23,9 @@ SSH helper. Use `uv run training-ops --help` for commands and arguments.
 Read `configs/nodes.toml` when selecting a host, path, port, container, or
 mount. It is the only host inventory. Do not guess missing configuration.
 Do not hard-code hosts or replica counts.
-Read the selected run configuration and `agents/TRAINING_EXPECTATIONS.md` before a
-live training test or start. Search the relevant entry point and its imports
+Read the selected run configuration and
+[acceptance gates](../../../docs/reference.md#acceptance-gates) before a live
+training test or start. Search the relevant entry point and its imports
 when source inspection is needed; a status check does not need a source audit.
 
 Host launchers and helpers are under `training_ops/runtime/china/` and

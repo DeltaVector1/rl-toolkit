@@ -24,8 +24,9 @@ If they fail, report the blocker; do not select a fresh run silently.
 
 A rollout wall timeout is terminal for that attempt, not a network retry.
 Incomplete groups must not mix policy versions. Use only the existing group
-replacement rules and stop gates in `agents/TRAINING_EXPECTATIONS.md`; do not raise
-retry counts to hide a fault.
+replacement rules and stop gates in the
+[acceptance gates](../../../../docs/reference.md#acceptance-gates).
+Do not raise retry counts to hide a fault.
 
 ## Adapter update does not finish
 

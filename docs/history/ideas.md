@@ -1,3 +1,6 @@
+# Historical training ideas: archived 2026-11-21
+This file is a brainstorm of training and implementation ideas.
+Nothing below is current; use the selected run configuration and reference rules.
 # Difficulty ideas
 
 ## One bounded B2 API retry with exact receipt identity

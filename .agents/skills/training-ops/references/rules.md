@@ -31,8 +31,9 @@ Adapter-only resume needs the Python API; the CLI cannot pass its arguments:
 `training_ops.start(run, mode="restart", config_dir=config,
 resume_adapter=adapter, resume_step=step)`.
 
-Apply `agents/TRAINING_EXPECTATIONS.md` stop gates. Record the first failure and
-measured state. A permitted isolated rollout replacement is not a run stop.
+Apply the [acceptance gates](../../../../docs/reference.md#acceptance-gates).
+Record the first failure and measured state.
+A permitted isolated rollout replacement is not a run stop.
 Do not hide terminal failures with more retries. After a source fix, review
 its checks and verify the accepted commit before another live test.
 A cached adapter does not qualify a new update, transfer, load, or parity path.
