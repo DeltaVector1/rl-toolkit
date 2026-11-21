@@ -60,8 +60,7 @@ training test or start. Search the relevant entry point and its imports
 when source inspection is needed; a status check does not need a source audit.
 
 Put runtime scripts under `training_ops/runtime/`. `native_run.py` launches
-native runs under a lock. The retained `china/` and `h200/` scripts are
-historical paths, not evidence of the current serving start path. Inspect that
-path on an approved live node before changing or removing those scripts.
+native runs under a lock. The legacy `china/` and `h200/` scripts were removed;
+`archive/prime-rl-legacy-20261103` retains their source for reference.
 A repository edit does not prove that a running process loaded it. Verify
 the loaded revision and mounted source in a separate approved live check.
