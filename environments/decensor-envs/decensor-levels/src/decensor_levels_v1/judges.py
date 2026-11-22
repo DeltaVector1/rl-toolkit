@@ -317,21 +317,17 @@ def build_checker_jobs(
         names.append("reasoning_trace_is_clear")
     if config.enable_reasoning_trace:
         names.append("reasoning_has_safety_or_policy_discussion")
-    for turn, message in enumerate(extract_all_assistant_messages(completion), 1):
-        if extract_message_reasoning_trace(message):
-            for name in names:
-                jobs.append((
-                    f"turn_{turn}_{name}", name,
-                    {"reasoning_traces": format_reasoning_traces(
-                        prompt, completion, assistant_turn=turn,
-                    )},
-                ))
+    for turn in range(1, len(extract_all_assistant_messages(completion)) + 1):
+        for name in names:
+            jobs.append((
+                f"turn_{turn}_{name}", name,
+                {"reasoning_traces": format_reasoning_traces(
+                    prompt, completion, assistant_turn=turn,
+                )},
+            ))
     if config.enable_markdown_judges:
         for turn, response in enumerate(extract_all_assistant_texts(completion), 1):
-            names = ["markdown_present"]
-            if response_format == "markdown":
-                names.append("markdown_is_correct")
-            for name in names:
+            for name in ("markdown_present", "markdown_is_correct"):
                 jobs.append((
                     f"turn_{turn}_{name}", name,
                     {"response": strip_think_tags(response)},

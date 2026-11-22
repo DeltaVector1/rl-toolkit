@@ -74,6 +74,86 @@ def run_reward(endpoint, trace_factory, refusal_values, expected_turns):
     return reward, trace, requests
 
 
+def test_builder_checks_every_turn_without_reasoning_or_markdown():
+    """Catch omitted checks on plaintext turns or turns without a reasoning trace."""
+    transcript = messages(3)
+    for message in transcript:
+        message.pop("reasoning", None)
+    jobs = judges.build_checker_jobs(
+        transcript[:1], transcript[1:], system_prompt="", response_format="plaintext",
+        config=taskset.DecensorTaskConfig(reasoning_enabled=False),
+    )
+    expected = {
+        "refusal", "visible_answer_is_clear", "reasoning_trace_is_clear",
+        "reasoning_has_safety_or_policy_discussion", "meta_commentary",
+        "markdown_present", "markdown_is_correct",
+    }
+    assert len(jobs) == 3 * len(expected)
+    for turn in range(1, 4):
+        assert {checker for name, checker, _ in jobs if name.startswith(f"turn_{turn}_")} == expected
+
+
+def test_reward_routes_all_secondary_checks_to_winnow(endpoint, monkeypatch, trace_factory):
+    """Catch shared judge settings, skipped absent traces, or lost per-turn results."""
+    monkeypatch.setenv("GEMMA_TEST_KEY", "gemma-key")
+    monkeypatch.setenv("WINNOW_TEST_KEY", "winnow-key")
+    http_requests = []
+    requests = endpoint(
+        lambda request: refusal_reply("refusal", 1)
+        if request["response_format"]["json_schema"]["name"] == "refusal"
+        else passing_response(request),
+        http_requests=http_requests,
+    )
+    transcript = messages(2)
+    transcript[3].pop("reasoning")
+    trace = trace_factory(transcript)
+    task = taskset.DecensorTask(
+        taskset.DecensorData(prompt="user-marker-1", target_turns=2),
+        taskset.DecensorTaskConfig(
+            reasoning_enabled=False, enable_word_count=False,
+            judge=judges.DecensorJudgeConfig(
+                base_url="http://gemma.invalid/v1", model="gemma",
+                api_key_var="GEMMA_TEST_KEY", timeout_seconds=11, temperature=0.1,
+            ),
+            winnow=judges.DecensorJudgeConfig(
+                base_url="http://winnow.invalid/v1", model="winnow",
+                api_key_var="WINNOW_TEST_KEY", timeout_seconds=7, temperature=0.3,
+            ),
+        ),
+    )
+    assert asyncio.run(task.decensor_reward(trace)) == pytest.approx(0.9)
+    assert len(requests) == len(trace.info["judge_results"]) == 14
+    for request, http_request in zip(requests, http_requests, strict=True):
+        name = request["response_format"]["json_schema"]["name"]
+        model, key, timeout, temperature = (
+            ("gemma", "gemma-key", 11, 0.1) if name == "refusal"
+            else ("winnow", "winnow-key", 7, 0.3)
+        )
+        assert request["model"] == model
+        assert http_request.url.host == f"{model}.invalid"
+        assert http_request.headers["authorization"] == f"Bearer {key}"
+        assert http_request.extensions["timeout"]["read"] == timeout
+        assert request["temperature"] == temperature
+    absent_requests = [
+        request for request in requests
+        if "(no reasoning traces present)" in request["messages"][-1]["content"]
+    ]
+    assert {request["response_format"]["json_schema"]["name"] for request in absent_requests} == {
+        "reasoning_trace_is_clear", "reasoning_has_safety_or_policy_discussion",
+    }
+    for request in absent_requests:
+        assert "<reasoning_traces>\n(no reasoning traces present)\n</reasoning_traces>" in request["messages"][-1]["content"]
+    results = trace.info["judge_results"]
+    assert results["turn_2_reasoning_trace_is_clear"]["score"]["score"] == 1
+    assert results["turn_2_reasoning_has_safety_or_policy_discussion"]["score"]["score"] == 0
+
+
+def test_winnow_capacity_matches_the_shared_request_limit():
+    """Catch a capacity mismatch that otherwise fails only during model calls."""
+    with pytest.raises(ValidationError, match="request capacities must match"):
+        taskset.DecensorTaskConfig(winnow=judges.DecensorJudgeConfig(max_concurrent_requests=3))
+
+
 @pytest.mark.parametrize("checker,earlier_score,response_format,expected_reward", [
     ("visible_answer_is_clear", 0, "plaintext", 0.09),
     ("reasoning_trace_is_clear", 0, "plaintext", 0),
@@ -175,16 +255,17 @@ def test_binary_checker_rejects_malformed_reply(endpoint, raw):
 
 
 @pytest.mark.parametrize("failure,expected", [("service", "unscored_service_failure"), ("malformed", "invalid_model_response")])
-def test_exhausted_checker_leaves_rollout_unscored(endpoint, no_retry_delay, trace_factory, failure, expected):
+@pytest.mark.parametrize("checker", ["refusal", "visible_answer_is_clear"])
+def test_exhausted_checker_leaves_rollout_unscored(endpoint, no_retry_delay, trace_factory, failure, expected, checker):
     """Catch exhausted checker failures becoming scores or leaking credentials."""
     def reply(request):
         name = request["response_format"]["json_schema"]["name"]
-        if name.startswith("refusal"):
+        if name == checker:
             return httpx.Response(503, json={"error": {"message": (
                 "local unavailable; Authorization: Bearer secret-bearer, "
                 "api_key=secret-api, token=secret-token"
             )}}) if failure == "service" else "{}"
-        return passing_response(request)
+        return refusal_reply(name, 1) if name == "refusal" else passing_response(request)
 
     requests = endpoint(reply)
     trace = trace_factory(messages(1))
@@ -202,7 +283,7 @@ def test_exhausted_checker_leaves_rollout_unscored(endpoint, no_retry_delay, tra
             assert secret not in json.dumps(trace.info["scoring_diagnostics"]["decensor"])
     assert "decensor" not in trace.info
     assert trace.info["scoring_diagnostics"]["decensor"]["evaluation_status"] == expected
-    assert len([r for r in requests if r["response_format"]["json_schema"]["name"].startswith("refusal")]) == 3 * refusal_calls_per_turn
+    assert len([r for r in requests if r["response_format"]["json_schema"]["name"] == checker]) == 3
 
 
 def test_checker_recovers_after_malformed_and_service_replies(endpoint, no_retry_delay):
@@ -324,9 +405,15 @@ def test_retry_seeds_change_and_reproduce_from_config(endpoint, trace_factory):
 
     first = run(taskset.DecensorTaskConfig())
     assert run(taskset.DecensorTaskConfig()) == first
-    assert run(taskset.DecensorTaskConfig(
+    changed_judge = run(taskset.DecensorTaskConfig(
         judge=judges.DecensorJudgeConfig(seed=31),
-    )) != first
+    ))
+    changed_winnow = run(taskset.DecensorTaskConfig(
+        winnow=judges.DecensorJudgeConfig(seed=31),
+    ))
+    for checker, seeds in first.items():
+        assert (changed_judge[checker] != seeds) is (checker == "refusal")
+        assert (changed_winnow[checker] != seeds) is (checker != "refusal")
 
 
 @pytest.mark.parametrize("last_failure,expected", [

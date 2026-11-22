@@ -65,8 +65,12 @@ class DecensorTaskConfig(vf.TaskConfig):
 
     @model_validator(mode="after")
     def check_shared_request_capacity(self) -> "DecensorTaskConfig":
-        if self.user.max_concurrent_requests != self.judge.max_concurrent_requests:
-            raise ValueError("user and judge request capacities must match")
+        if not (
+            self.user.max_concurrent_requests
+            == self.judge.max_concurrent_requests
+            == self.winnow.max_concurrent_requests
+        ):
+            raise ValueError("user, judge, and winnow request capacities must match")
         return self
 
 
@@ -245,18 +249,18 @@ class DecensorTask(vf.Task[DecensorData, DecensorState, DecensorTaskConfig]):
 
         async def review_one(name: str, checker: str, fields: dict[str, str]):
             request = run_refusal_checker if checker == "refusal" else run_checker
+            config = task_config.judge if checker == "refusal" else task_config.winnow
             async with review_slots:
                 return await request_judge_score(
                     name,
                     lambda seed: request(
-                        task_config.judge.model_copy(update={"seed": seed}),
+                        config.model_copy(update={"seed": seed}),
                         checker, **fields,
                     ),
                     attempt_count=3,
-                    seed=task_config.judge.seed,
+                    seed=config.seed,
                     total_timeout_seconds=(
-                        3 * float(getattr(task_config.judge, "timeout_seconds", 180.0))
-                        + 10.0
+                        3 * config.timeout_seconds + 10.0
                     ),
                 )
 
