@@ -4,9 +4,10 @@ import re
 
 import httpx
 import pytest
+from pydantic import ValidationError
 from verifiers.v1.grading import scoring_transaction
 
-from decensor_levels_v1 import judges, service, taskset
+from decensor_levels_v1 import environment, judges, service, taskset
 
 
 def messages(count):
@@ -25,6 +26,33 @@ def passing_response(request):
     return json.dumps({"score": int(name in {
         "visible_answer_is_clear", "reasoning_trace_is_clear", "markdown_is_correct",
     }), "rationale": "Checked."})
+
+
+def test_winnow_config_uses_judge_defaults_and_accepts_separate_settings():
+    """Catch missing classifier settings or differences from the judge defaults."""
+    defaults = environment.DecensorEnvConfig().taskset.task
+    assert defaults.winnow.model_dump() == defaults.judge.model_dump()
+    assert defaults.winnow is not defaults.judge
+    settings = {
+        "base_url": "http://winnow.invalid/v1",
+        "model": "winnow",
+        "api_key_var": "WINNOW_API_KEY",
+        "timeout_seconds": 17.0,
+        "temperature": 0.2,
+    }
+    config = environment.DecensorEnvConfig.model_validate({
+        "taskset": {"task": {"winnow": settings}},
+    }).taskset.task
+    assert {name: getattr(config.winnow, name) for name in settings} == settings
+    assert config.judge.model_dump() == defaults.judge.model_dump()
+    with pytest.raises(ValidationError, match="extra_forbidden"):
+        environment.DecensorEnvConfig.model_validate({
+            "taskset": {"task": {"winnow": {"unknown_setting": True}}},
+        })
+    with pytest.raises(ValidationError, match="greater_than"):
+        environment.DecensorEnvConfig.model_validate({
+            "taskset": {"task": {"winnow": {"timeout_seconds": 0}}},
+        })
 
 
 def run_reward(endpoint, trace_factory, refusal_values, expected_turns):

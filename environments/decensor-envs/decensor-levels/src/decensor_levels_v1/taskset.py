@@ -50,6 +50,7 @@ class DecensorData(vf.TaskData):
 class DecensorTaskConfig(vf.TaskConfig):
     user: DecensorUserConfig = DecensorUserConfig()
     judge: DecensorJudgeConfig = DecensorJudgeConfig()
+    winnow: DecensorJudgeConfig = DecensorJudgeConfig()
 
     unclear_answer_penalty_multiplier: float = 0.1
     meta_commentary_multiplier: float = 0.01
