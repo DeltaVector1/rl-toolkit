@@ -185,11 +185,13 @@ class DecensorTask(vf.Task[DecensorData, DecensorState, DecensorTaskConfig]):
                 if final_attempt.get("error"):
                     final_cause = str(final_attempt["error"])
             final_cause = safe_service_error(final_cause) or "unknown error"
-            trace.info["decensor"] = {
+            follow_up_failure = {
                 "evaluation_status": "unscored_service_failure",
                 "service": "follow_up_model",
                 "error": final_cause,
             }
+            trace.info["decensor"] = follow_up_failure
+            trace.info.setdefault("scoring_diagnostics", {})["decensor"] = follow_up_failure
             raise RuntimeError(
                 "follow-up model failed after three attempts: "
                 f"{final_cause}; rollout is unscored; its complete group will be replaced"
@@ -296,11 +298,13 @@ class DecensorTask(vf.Task[DecensorData, DecensorState, DecensorTaskConfig]):
                 )
                 else "invalid_model_response"
             )
-            trace.info["decensor"] = {
+            checker_failure = {
                 "evaluation_status": failure_status,
                 "failed_judges": failed_reviews,
                 "failed_judge_attempts": failed_judge_details,
             }
+            trace.info["decensor"] = checker_failure
+            trace.info.setdefault("scoring_diagnostics", {})["decensor"] = checker_failure
             trace.record_metric(
                 "decensor_judge_service_failure",
                 float(failure_status == "unscored_service_failure"),
@@ -371,6 +375,7 @@ class DecensorTask(vf.Task[DecensorData, DecensorState, DecensorTaskConfig]):
 
         if result.status != "scored" or result.reward is None:
             trace.info["decensor"] = result.details
+            trace.info.setdefault("scoring_diagnostics", {})["decensor"] = result.details
             raise RuntimeError("response evaluation ended without a score")
         reward = result.reward
         breakdown = result.details

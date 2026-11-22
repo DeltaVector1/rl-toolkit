@@ -4,6 +4,7 @@ import re
 
 import httpx
 import pytest
+from verifiers.v1.grading import scoring_transaction
 
 from decensor_levels_v1 import judges, service, taskset
 
@@ -159,15 +160,20 @@ def test_exhausted_checker_leaves_rollout_unscored(endpoint, no_retry_delay, tra
 
     requests = endpoint(reply)
     trace = trace_factory(messages(1))
+    trace.rewards = {}
+    trace.metrics = {}
+    trace.dropped = {}
     task = taskset.DecensorTask(taskset.DecensorData(prompt="user-marker-1"), taskset.DecensorTaskConfig())
     with pytest.raises(RuntimeError, match="rollout is unscored") as raised:
-        asyncio.run(task.decensor_reward(trace))
+        with scoring_transaction(trace):
+            asyncio.run(task.decensor_reward(trace))
     if failure == "service":
         assert "local unavailable" in str(raised.value)
         for secret in ("secret-bearer", "secret-api", "secret-token"):
             assert secret not in str(raised.value)
-            assert secret not in json.dumps(trace.info["decensor"])
-    assert trace.info["decensor"]["evaluation_status"] == expected
+            assert secret not in json.dumps(trace.info["scoring_diagnostics"]["decensor"])
+    assert "decensor" not in trace.info
+    assert trace.info["scoring_diagnostics"]["decensor"]["evaluation_status"] == expected
     assert len([r for r in requests if r["response_format"]["json_schema"]["name"].startswith("refusal")]) == 3 * refusal_calls_per_turn
 
 
