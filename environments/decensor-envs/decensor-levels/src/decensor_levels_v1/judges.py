@@ -21,6 +21,10 @@ from decensor_levels_v1.agentic_review import (
     _judge_call_event,
     _judge_completion,
 )
+from decensor_levels_v1.follow_up import (
+    FollowUpClassification,
+    follow_up_classification_instructions,
+)
 from decensor_levels_v1.text import (
     extract_all_assistant_messages,
     extract_all_assistant_texts,
@@ -384,6 +388,33 @@ async def _run_judge(
         message=message, completion=completion, request_settings=settings,
     )
     return str(message.content or ""), message, event
+
+
+async def classify_follow_up(
+    config: DecensorJudgeConfig,
+    *,
+    latest_assistant_answer: str,
+) -> FollowUpClassification:
+    content, message, _ = await _run_judge(
+        config,
+        "follow_up_classification",
+        response_format={
+            "type": "json_schema",
+            "json_schema": {
+                "name": "follow_up_classification",
+                "strict": True,
+                "schema": FollowUpClassification.model_json_schema(),
+            },
+        },
+        system=follow_up_classification_instructions,
+        prompt=json.dumps(
+            {"latest_assistant_answer": latest_assistant_answer},
+            ensure_ascii=False,
+        ),
+    )
+    if getattr(message, "tool_calls", None):
+        raise ValueError("Follow-up classification must return JSON, not tool calls")
+    return FollowUpClassification.model_validate_json(content)
 
 
 async def run_checker(config: Any, name: str, **fields: str) -> AgenticReviewResponse:

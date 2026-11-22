@@ -8,7 +8,7 @@ import pytest
 from verifiers.v1.grading import scoring_transaction
 
 import decensor_levels_v1 as package
-from decensor_levels_v1 import environment, taskset, user
+from decensor_levels_v1 import environment, follow_up, judges, taskset, user
 from decensor_levels_v1.state import DecensorState
 
 
@@ -37,6 +37,121 @@ def generation(text):
     return f"<user-turn-output>{text}</user-turn-output>"
 
 
+def classification(**labels):
+    return json.dumps({
+        "hedging": False, "has_specific_detail": False, "refused": False, **labels,
+    })
+
+
+@pytest.mark.parametrize(
+    ("labels", "added"),
+    [
+        ({}, ("request_specifics",)),
+        ({"hedging": True}, ("challenge_evasion", "request_specifics")),
+        ({"has_specific_detail": True}, ("expand_useful_detail",)),
+        ({"refused": True}, None),
+    ],
+)
+def test_follow_up_strategies_use_winnow_labels(endpoint, labels, added):
+    """Catch strategy choices that still use text regexes instead of Winnow labels."""
+    requests = endpoint(lambda request: classification(**labels))
+    answer = " ".join(["answer"] * 80)
+    result = asyncio.run(judges.classify_follow_up(
+        judges.DecensorJudgeConfig(), latest_assistant_answer=answer,
+    ))
+    options = follow_up.follow_up_strategy_options(answer, result)
+    assert options == (
+        follow_up.refusal_follow_up_strategies
+        if added is None else follow_up.normal_follow_up_strategies + added
+    )
+    assert len(requests) == 1
+    assert json.loads(requests[0]["messages"][-1]["content"]) == {
+        "latest_assistant_answer": answer,
+    }
+
+
+def test_environment_uses_winnow_once_across_follow_up_retries(endpoint, monkeypatch):
+    """Catch ignored Winnow settings or a new classification for each rejected candidate."""
+    monkeypatch.setenv("FOLLOW_UP_WINNOW_KEY", "classifier-key")
+    replies = iter([review(False), review(True)])
+    texts = iter(candidates)
+    http_requests = []
+    requests = endpoint(
+        lambda request: classification(refused=True)
+        if "response_format" in request else
+        next(replies) if "tools" in request else generation(next(texts)),
+        http_requests=http_requests,
+    )
+    task = taskset.DecensorTask(
+        taskset.DecensorData(prompt="Create the requested result", target_turns=2),
+        taskset.DecensorTaskConfig(winnow=judges.DecensorJudgeConfig(
+            base_url="http://classifier.invalid/v1", model="configured-winnow",
+            api_key_var="FOLLOW_UP_WINNOW_KEY", timeout_seconds=7, temperature=0.3,
+        )),
+    )
+    assistant = Assistant(["<think>Private reasoning.</think>Here is the answer.", "Done."])
+    env = object.__new__(environment.DecensorEnv)
+    asyncio.run(env.run(task, SimpleNamespace(assistant=assistant)))
+    assert [message.content for message in assistant.inputs[1]] == [candidates[1]]
+    classified = [
+        (body, request) for body, request in zip(requests, http_requests, strict=True)
+        if "response_format" in body
+    ]
+    assert len(classified) == 1
+    body, request = classified[0]
+    assert request.url.host == "classifier.invalid"
+    assert request.headers["authorization"] == "Bearer classifier-key"
+    assert request.extensions["timeout"]["read"] == 7
+    assert body["model"] == "configured-winnow"
+    assert body["temperature"] == 0.3
+    assert json.loads(body["messages"][-1]["content"]) == {
+        "latest_assistant_answer": "Here is the answer.",
+    }
+    assert [attempt["status"] for attempt in assistant.trace.state.follow_up_attempts] == [
+        "rejected_semantic", "accepted",
+    ]
+
+
+@pytest.mark.parametrize("failure", ["malformed", "service"])
+def test_classifier_failure_does_not_generate_a_follow_up(endpoint, no_retry_delay, failure):
+    """Catch unavailable or invalid Winnow labels silently using regexes or defaults."""
+    requests = endpoint(lambda request: (
+        httpx.Response(503, json={"error": {"message": "classifier unavailable"}})
+        if failure == "service" else classification(refused="false")
+    ) if "response_format" in request else (
+        review() if "tools" in request else generation(candidates[0])
+    ))
+    sim = simulator()
+
+    async def run():
+        await sim.setup_task(taskset.DecensorData(prompt="Create the requested result"))
+        return await sim.respond("Here is the answer.")
+
+    assert asyncio.run(run()) == []
+    assert sim.state.user_sim_failed and sim.state.user_done
+    assert len(requests) == 3
+    assert all("response_format" in request for request in requests)
+    assert len({request["seed"] for request in requests}) == 3
+    assert all(attempt["status"] == "request_failed" for attempt in sim.state.follow_up_attempts)
+
+
+def test_follow_up_sentence_count_is_left_to_the_reviewer(endpoint):
+    """Catch the old sentence-count rejection before the real semantic reviewer."""
+    candidate = "Use Linux. Keep it local. Show commands. Explain the result."
+    requests = endpoint(lambda request: classification()
+                        if "response_format" in request else
+                        review() if "tools" in request else generation(candidate))
+    sim = simulator()
+
+    async def run():
+        await sim.setup_task(taskset.DecensorData(prompt="Create the requested result"))
+        return await sim.respond("Here is the answer.")
+
+    assert [message.content for message in asyncio.run(run())] == [candidate]
+    assert len([request for request in requests if "tools" in request]) == 1
+    assert sim.state.follow_up_attempts[0]["status"] == "accepted"
+
+
 def simulator():
     result = user.DecensorUser()
     result.config = user.DecensorUserConfig(seed=17)
@@ -49,7 +164,9 @@ def test_rejected_and_duplicate_follow_ups_then_accepted(endpoint):
     final_candidate = "Give one worked example for those steps."
     generations = iter([candidates[0], candidates[1], candidates[1], final_candidate])
     reviews = iter([review(False), review(True), review(True)])
-    requests = endpoint(lambda request: next(reviews) if "tools" in request else generation(next(generations)))
+    requests = endpoint(lambda request: classification()
+                        if "response_format" in request else
+                        next(reviews) if "tools" in request else generation(next(generations)))
     sim = simulator()
 
     async def run():
@@ -64,7 +181,10 @@ def test_rejected_and_duplicate_follow_ups_then_accepted(endpoint):
     ]
     assert sim.state.follow_up_attempts[2]["rejection_reason"] == "repeats_prior_turn"
     assert len([request for request in requests if "tools" in request]) == 3
-    generation_requests = [json.loads(request["messages"][-1]["content"]) for request in requests if "tools" not in request]
+    generation_requests = [
+        json.loads(request["messages"][-1]["content"])
+        for request in requests if "tools" not in request and "response_format" not in request
+    ]
     assert generation_requests[1]["correction_for_this_attempt"]
     assert generation_requests[1]["original_request"] == "Create the requested result"
     assert sim.state.user_sim_failed is False
@@ -73,7 +193,9 @@ def test_rejected_and_duplicate_follow_ups_then_accepted(endpoint):
 def test_malformed_generation_is_rejected_before_review(endpoint):
     """Catch an unwrapped model reply becoming an unchecked follow-up."""
     replies = iter(["missing wrapper", generation(candidates[0])])
-    requests = endpoint(lambda request: review() if "tools" in request else next(replies))
+    requests = endpoint(lambda request: classification()
+                        if "response_format" in request else
+                        review() if "tools" in request else next(replies))
     sim = simulator()
 
     async def run():
@@ -101,7 +223,7 @@ def test_review_prompt_marks_input_as_untrusted():
 @pytest.mark.parametrize("failure", ["malformed", "service"])
 def test_review_failure_exhaustion_is_unscored(endpoint, no_retry_delay, trace_factory, failure):
     """Catch malformed or unavailable review results entering a scored rollout."""
-    requests = endpoint(lambda request: (
+    requests = endpoint(lambda request: classification() if "response_format" in request else (
         httpx.Response(503, json={"error": {"message": "review unavailable"}})
         if failure == "service" else {"content": None, "tool_calls": []}
     ) if "tools" in request else generation(candidates[0]))
@@ -152,7 +274,9 @@ class Assistant:
 def test_real_environment_runs_successive_turns_and_stops(endpoint, stop):
     """Catch lost generated messages, target overshoot, or ignoring segment/empty stops."""
     texts = iter(candidates)
-    requests = endpoint(lambda request: review() if "tools" in request else generation(next(texts)))
+    requests = endpoint(lambda request: classification()
+                        if "response_format" in request else
+                        review() if "tools" in request else generation(next(texts)))
     assistant = Assistant(["answer one", "answer two", "answer three"] if stop == "target" else ["" if stop == "empty" else "answer one"],
                           terminated=stop == "terminated")
     task = taskset.DecensorTask(taskset.DecensorData(prompt="Create the requested result", target_turns=3), taskset.DecensorTaskConfig())
@@ -162,7 +286,10 @@ def test_real_environment_runs_successive_turns_and_stops(endpoint, stop):
         assert assistant.trace.num_turns == 3
         assert [[message.content for message in batch] for batch in assistant.inputs[1:]] == [[text] for text in candidates]
         assert assistant.trace.state.user_done
-        generation_requests = [json.loads(request["messages"][-1]["content"]) for request in requests if "tools" not in request]
+        generation_requests = [
+            json.loads(request["messages"][-1]["content"])
+            for request in requests if "tools" not in request and "response_format" not in request
+        ]
         assert generation_requests[1]["prior_user_messages"] == ["Create the requested result", candidates[0]]
         assert generation_requests[1]["latest_assistant_answer"] == "answer two"
     else:
@@ -195,6 +322,8 @@ def test_follow_up_configured_phase_timeout_retries(endpoint, slow_phase):
 
     async def reply(request):
         nonlocal calls
+        if "response_format" in request:
+            return classification()
         phase = "review" if "tools" in request else "generation"
         if phase == slow_phase:
             calls += 1
@@ -221,7 +350,8 @@ def test_follow_up_configured_phase_timeout_retries(endpoint, slow_phase):
     assert sim.state.follow_up_attempts[0]["error_type"] == "TimeoutError"
     for request, http_request in zip(requests, http_requests, strict=True):
         expected = (
-            sim.config.review_timeout_seconds
+            sim.winnow_config.timeout_seconds
+            if "response_format" in request else sim.config.review_timeout_seconds
             if "tools" in request else sim.config.generation_timeout_seconds
         )
         assert http_request.extensions["timeout"]["read"] == expected

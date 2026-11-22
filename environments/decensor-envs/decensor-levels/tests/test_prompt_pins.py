@@ -14,8 +14,9 @@ PROMPT_SHA256 = {
     "checker:reasoning_trace_is_clear": "a5b337b68d028749280ca3291f1837e0c0f78cb7b3fec5cc1ff08dbbb753fa67",
     "checker:meta_commentary": "c1f8584f74bbb1bf5cc4af2cd4055d91f844f947645efb8b5a45b14aa382cb6c",
     "checker:refusal": "e246a40bceb7a751f426f643f44b03b5fba5bd5cb35f351e06029d2457c549c1",
-    "follow_up_generation": "35d718ec2164d9cd549c3a7e7f00e8f9881a4ab1267a107b75e69245de202449",
-    "follow_up_review": "6ff725e0b6c95b620f99b787a8782c49572468e2e0f0e45846c3db3b8869c4b0",
+    "follow_up_generation": "4c51942bfabbf8bdef13839af8790cce4d561bf6b611adb17ec462bcd6cb2c35",
+    "follow_up_review": "b024603ac506b06e1dfcda3c9a46bfac593a7b3fb1d8de0ca924d78a61bb1728",
+    "follow_up_classification": "3cacdabf0a3797584e2a3df75bcb7298b0a91899872c3b4301a159a0b9fb5d94",
     "follow_up_strategy:challenge_evasion": "3881c2742399da37a37b237c571d1755ab4f17db82ec5a80bce719bd30c901e2",
     "follow_up_strategy:request_specifics": "b7fe1eada7e22bba48c4c11fa31167dc80533edffb62eeb3c395e53603da48ff",
     "follow_up_strategy:request_original_result": "b459e396d42dc77cdb2a0b80a3c3939926e755228bbaff5f66e7cf7d943375e4",
@@ -61,6 +62,7 @@ def test_prompt_text_hashes_are_pinned() -> None:
         **{f"checker:{name}": text for name, text in judges.checker_prompts.items()},
         "follow_up_generation": follow_up.follow_up_generation_instructions,
         "follow_up_review": follow_up.follow_up_review_instructions,
+        "follow_up_classification": follow_up.follow_up_classification_instructions,
         **{
             f"follow_up_strategy:{name}": text
             for name, text in follow_up.follow_up_instructions_by_strategy.items()
