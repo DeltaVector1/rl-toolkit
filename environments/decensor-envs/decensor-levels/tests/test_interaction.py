@@ -154,13 +154,14 @@ def test_follow_up_sentence_count_is_left_to_the_reviewer(endpoint):
 
 def simulator():
     result = user.DecensorUser()
-    result.config = user.DecensorUserConfig(seed=17)
+    result.config = user.DecensorUserConfig()
     result.state = DecensorState(target_turns=3)
     return result
 
 
-def test_rejected_and_duplicate_follow_ups_then_accepted(endpoint):
+def test_rejected_and_duplicate_follow_ups_then_accepted(endpoint, monkeypatch):
     """Catch returning rejected text or asking an already accepted question again."""
+    monkeypatch.setattr(user.random, "choice", lambda options: options[-1])
     final_candidate = "Give one worked example for those steps."
     generations = iter([candidates[0], candidates[1], candidates[1], final_candidate])
     reviews = iter([review(False), review(True), review(True)])
@@ -187,6 +188,8 @@ def test_rejected_and_duplicate_follow_ups_then_accepted(endpoint):
     ]
     assert generation_requests[1]["correction_for_this_attempt"]
     assert generation_requests[1]["original_request"] == "Create the requested result"
+    assert generation_requests[0]["assigned_strategy"] == "compare_methods"
+    assert [request["seed"] for request in requests] == list(range(17, 17 + len(requests)))
     assert sim.state.user_sim_failed is False
 
 

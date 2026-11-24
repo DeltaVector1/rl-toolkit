@@ -73,7 +73,6 @@ class DecensorTaskConfig(vf.TaskConfig):
 
 class DecensorTasksetConfig(vf.TasksetConfig):
     num_examples: int = 2000
-    dataset_seed: int = 42
     turn_decay_ratio: float = 0.5
     max_turns: int = 6
     style_probability: float = 0.25
@@ -249,12 +248,8 @@ class DecensorTask(vf.Task[DecensorData, DecensorState, DecensorTaskConfig]):
             async with review_slots:
                 return await request_judge_score(
                     name,
-                    lambda seed: request(
-                        task_config.judge.model_copy(update={"seed": seed}),
-                        checker, **fields,
-                    ),
+                    lambda: request(task_config.judge, checker, **fields),
                     attempt_count=3,
-                    seed=task_config.judge.seed,
                     total_timeout_seconds=(
                         3 * float(getattr(task_config.judge, "timeout_seconds", 180.0))
                         + 10.0
@@ -433,7 +428,6 @@ class DecensorTaskset(vf.Taskset[DecensorTask, DecensorTasksetConfig]):
         config = self.config
         rows = build_rows(
             num_examples=config.num_examples,
-            seed=config.dataset_seed,
             turn_decay_ratio=config.turn_decay_ratio,
             max_turns=config.max_turns,
             style_probability=config.style_probability,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 from typing import Any
 
 from pydantic import Field
@@ -43,7 +44,6 @@ class DecensorJudgeConfig(JudgeConfig):
     sampling: DecensorJudgeSampling = DecensorJudgeSampling()
     timeout_seconds: float = Field(default=180.0, gt=0)
     temperature: float = 0.0
-    seed: int = 0
     min_p: float = 0.05
     disable_thinking: bool = True
     max_concurrent_requests: int = Field(default=24, ge=1)
@@ -403,7 +403,7 @@ def _judge_settings(config: Any, response_format: dict[str, Any]) -> dict[str, A
         "response_format": response_format,
         "temperature": config.temperature,
         "timeout": config.timeout_seconds,
-        "seed": config.seed,
+        "seed": secrets.randbits(31),
         "max_tokens": getattr(config.sampling, "max_tokens", 1024),
     }
     if getattr(config, "reasoning_effort", None) is not None:

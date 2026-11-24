@@ -4,7 +4,6 @@ import asyncio
 import fcntl
 import os
 import platform
-import random
 import re
 import tempfile
 import threading
@@ -384,21 +383,19 @@ def format_judge_failure_summary(summaries: list[dict[str, Any]]) -> str:
 
 async def request_judge_score(
     name: str,
-    request: Callable[[int], Awaitable[Any]],
+    request: Callable[[], Awaitable[Any]],
     *,
     attempt_count: int = 3,
     total_timeout_seconds: float = 550.0,
-    seed: int = 0,
 ) -> EvaluationResult:
     attempts: list[dict[str, Any]] = []
-    seed_base = random.Random(seed).randrange(2**31 - attempt_count + 1)
     request_started_at = time.monotonic()
     try:
         async with asyncio.timeout(total_timeout_seconds):
             for attempt_number in range(1, attempt_count + 1):
                 attempt_started_at = time.monotonic()
                 try:
-                    response = await request(seed_base + attempt_number - 1)
+                    response = await request()
                 except Exception as error:
                     attempts.append(
                         {

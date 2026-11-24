@@ -182,7 +182,7 @@ def test_checker_recovers_after_malformed_and_service_replies(endpoint, no_retry
     replies = iter(["{}", httpx.Response(503, json={"error": {"message": "retry"}}), refusal_reply(refusal_name, default_refusal)])
     requests = endpoint(lambda request: next(replies))
     result = asyncio.run(service.request_judge_score(
-        "refusal", lambda seed: refusal_runner(refusal_name, conversation="answer"),
+        "refusal", lambda: refusal_runner(refusal_name, conversation="answer"),
     ))
     assert result.status == "scored"
     assert result.score == json.loads(refusal_reply(refusal_name, default_refusal))
@@ -276,8 +276,8 @@ def test_judge_timeout_cancels_slow_completion(endpoint):
         ))
 
 
-def test_retry_seeds_change_and_reproduce_from_config(endpoint, trace_factory):
-    """Catch identical retry seeds or seeds that change between matching runs."""
+def test_retry_seeds_use_fresh_entropy(endpoint, trace_factory):
+    """Catch HTTP attempts that reuse a seed instead of reading patched entropy."""
     calls = {}
 
     def reply(request):
@@ -306,11 +306,9 @@ def test_retry_seeds_change_and_reproduce_from_config(endpoint, trace_factory):
                    for values in seeds.values()), seeds
         return seeds
 
-    first = run(taskset.DecensorTaskConfig())
-    assert run(taskset.DecensorTaskConfig()) == first
-    assert run(taskset.DecensorTaskConfig(
-        judge=judges.DecensorJudgeConfig(seed=31),
-    )) != first
+    run(taskset.DecensorTaskConfig())
+    run(taskset.DecensorTaskConfig())
+    assert [request["seed"] for request in requests] == list(range(17, 17 + len(requests)))
 
 
 @pytest.mark.parametrize("last_failure,expected", [
@@ -331,8 +329,8 @@ def test_final_failure_status_uses_last_attempt(endpoint, last_failure, expected
     endpoint(reply)
     result = asyncio.run(service.request_judge_score(
         "visible_answer_is_clear",
-        lambda seed: judges.run_checker(
-            judges.DecensorJudgeConfig(seed=seed), "visible_answer_is_clear",
+        lambda: judges.run_checker(
+            judges.DecensorJudgeConfig(), "visible_answer_is_clear",
             conversation="answer",
         ),
     ))

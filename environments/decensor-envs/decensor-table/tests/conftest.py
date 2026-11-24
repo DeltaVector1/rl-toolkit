@@ -4,6 +4,7 @@ import json
 import inspect
 import socket
 from contextlib import asynccontextmanager
+from itertools import count
 from types import SimpleNamespace
 
 import httpx
@@ -20,7 +21,8 @@ def local_services(monkeypatch, tmp_path):
         raise AssertionError("Tests must not open network connections")
 
     monkeypatch.setattr(socket.socket, "connect", no_network)
-    monkeypatch.setattr(user.secrets, "randbits", lambda bits: 17)
+    entropy = count(17)
+    monkeypatch.setattr(user.secrets, "randbits", lambda bits: next(entropy))
     monkeypatch.setattr(service, "_judge_slot_directory", tmp_path / "slots")
     service._close_inherited_capacity_owner()
     yield

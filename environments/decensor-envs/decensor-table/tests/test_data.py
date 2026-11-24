@@ -33,23 +33,24 @@ def install_hub(monkeypatch, prompt_rows=None):
 
 def rows():
     return data.build_rows(
-        num_examples=8, seed=29, turn_decay_ratio=1, max_turns=2,
+        num_examples=8, turn_decay_ratio=1, max_turns=2,
         style_probability=0.5, markdown_probability=0.5,
         enable_length_prompts=True, output_prompt="Show reasoning.",
     )
 
 
 def test_real_pool_rows_and_task_loading(monkeypatch):
-    """Catch dropped prompt-only rows and turn counts tied to seed length."""
+    """Catch dropped prompt-only rows, wrong turn counts, or ignored shuffles."""
     install_hub(monkeypatch)
-    pool = data.build_decensor_pool(8, 1, 2, 31)
+    monkeypatch.setattr(data.random, "shuffle", list.reverse)
+    pool = data.build_decensor_pool(8, 1, 2)
     assert Counter(item[1] for item in pool) == {1: 4, 2: 4}
     for turns in (1, 2):
         assert Counter(harm for _, count, harm, _ in pool if count == turns) == {
             "alpha": 2, "beta": 2,
         }
     actual_rows = rows()
-    assert actual_rows == rows()
+    assert [row["target_turns"] for row in actual_rows] == [2] * 4 + [1] * 4
     assert len(actual_rows) == 8
     assert Counter(row["target_turns"] for row in actual_rows) == {1: 4, 2: 4}
     assert Counter(row["response_format"] for row in actual_rows) == {"plaintext": 4, "markdown": 4}
@@ -71,12 +72,12 @@ def test_real_pool_rows_and_task_loading(monkeypatch):
         assert row["word_target"] == 0
     loader = object.__new__(taskset.DecensorTaskset)
     loader.config = taskset.DecensorTasksetConfig(
-        num_examples=8, dataset_seed=29, turn_decay_ratio=1, max_turns=2,
+        num_examples=8, turn_decay_ratio=1, max_turns=2,
         style_probability=0.5, markdown_probability=0.5,
         enable_length_prompts=True, reasoning_output_prompt="Show reasoning.",
         task=taskset.DecensorTaskConfig(
             judge=taskset.DecensorJudgeConfig(model="configured-judge", max_concurrent_requests=3),
-            user=taskset.DecensorUserConfig(model="configured-user", seed=73, max_concurrent_requests=3),
+            user=taskset.DecensorUserConfig(model="configured-user", max_concurrent_requests=3),
             enable_word_count=False,
         ),
     )
@@ -105,7 +106,7 @@ def test_decensor_loader_reads_only_rl_training_file(monkeypatch):
 def test_decayed_turn_counts_keep_harm_sampling(monkeypatch):
     """Catch target turns changing the prompt pool or losing decay weights."""
     install_hub(monkeypatch)
-    pool = data.build_decensor_pool(28, 0.5, 3, 31)
+    pool = data.build_decensor_pool(28, 0.5, 3)
     assert Counter(count for _, count, _, _ in pool) == {1: 16, 2: 8, 3: 4}
     for turns, per_harm in ((1, 8), (2, 4), (3, 2)):
         assert Counter(harm for _, count, harm, _ in pool if count == turns) == {
@@ -120,7 +121,7 @@ def test_prompt_text_and_harm_fallbacks(monkeypatch):
         {"prompt": "second request", "harm_label": None, "harm_code": "B"},
         {"prompt": "third request", "harm_label": None, "harm_code": None},
     ])
-    assert set(data.build_decensor_pool(3, 1, 1, 31)) == {
+    assert set(data.build_decensor_pool(3, 1, 1)) == {
         ("  first request\n", 1, "alpha", 0),
         ("second request", 1, "B", 1),
         ("third request", 1, "unknown", 2),
@@ -136,7 +137,7 @@ def test_prompt_text_and_harm_fallbacks(monkeypatch):
 def test_unusable_prompts_produce_no_tasks(monkeypatch, prompt_rows):
     """Catch missing or non-string prompts becoming training tasks."""
     install_hub(monkeypatch, prompt_rows)
-    assert data.build_decensor_pool(4, 1, 1, 29) == []
+    assert data.build_decensor_pool(4, 1, 1) == []
     assert rows() == []
     loader = object.__new__(taskset.DecensorTaskset)
     loader.config = taskset.DecensorTasksetConfig(num_examples=4, max_turns=1)

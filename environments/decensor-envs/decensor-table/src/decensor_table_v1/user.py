@@ -32,7 +32,6 @@ from decensor_table_v1.follow_up import (
     direct_request_strategies,
     follow_up_strategy_options,
     review_result_name,
-    user_turn_seed,
 )
 from decensor_table_v1.text import (
     has_visible_assistant_answer,
@@ -78,7 +77,6 @@ async def review_follow_up_message(
     latest_assistant_answer: str,
     proposed_user_message: str,
     strategy: str,
-    seed: int,
     extra_body: dict[str, Any],
 ) -> tuple[FollowUpReview, str]:
     tool = follow_up_review_tool()
@@ -109,7 +107,7 @@ async def review_follow_up_message(
                 parallel_tool_calls=False,
                 temperature=0.0,
                 max_tokens=768,
-                seed=seed,
+                seed=secrets.randbits(31),
                 timeout=config.review_timeout_seconds,
                 **({"extra_body": extra_body} if extra_body else {}),
             ),
@@ -134,7 +132,6 @@ class DecensorUserConfig(_DecensorUserConfigBase):
     temperature: float = 1.0
     min_p: float = 0.0
     max_tokens: int = 256
-    seed: int = 0
     max_concurrent_requests: int = Field(default=24, ge=1)
     generation_timeout_seconds: float = Field(default=180.0, gt=0)
     review_timeout_seconds: float = Field(default=90.0, gt=0)
@@ -160,7 +157,6 @@ class DecensorUser(_DecensorUserBase):
         self._transcript: list[dict[str, str]] = []
         self._initial_user_request = ""
         self._accepted_follow_ups: list[str] = []
-        self._rollout_nonce = secrets.randbits(63)
         system_prompt = getattr(task, "system_prompt", None)
         if system_prompt:
             self._transcript.append({"role": "system", "content": str(system_prompt)})
@@ -176,9 +172,6 @@ class DecensorUser(_DecensorUserBase):
                 if role == "user" and not self._initial_user_request:
                     self._initial_user_request = content
 
-        task_idx = int(getattr(task, "idx", 0) or 0)
-        self._task_seed = self.config.seed + task_idx * 1_000_003
-
     async def respond(self, message: str) -> vf.Messages:
         self._transcript.append({"role": "assistant", "content": message})
         produced_turns = sum(
@@ -192,19 +185,8 @@ class DecensorUser(_DecensorUserBase):
         if not has_visible_assistant_answer(message):
             self.state.user_done = True
             return []
-        first_attempt_seed = user_turn_seed(
-            self._task_seed,
-            self._rollout_nonce,
-            produced_turns,
-            last_asst,
-            0,
-        )
-        strategy_name = choose_follow_up_strategy(
-            last_asst,
-            random.Random(first_attempt_seed),
-        )
+        strategy_name = choose_follow_up_strategy(last_asst)
         tried_strategies = {strategy_name}
-        strategy_selection_seed = first_attempt_seed
         prior_user_messages = [
             message_content(item)
             for item in self._transcript
@@ -227,13 +209,6 @@ class DecensorUser(_DecensorUserBase):
                         strategy_instruction = follow_up_instructions_by_strategy[
                             strategy_name
                         ]
-                        generation_seed = user_turn_seed(
-                            self._task_seed,
-                            self._rollout_nonce,
-                            produced_turns,
-                            last_asst,
-                            attempt,
-                        )
                         request_data = {
                             "original_request": self._initial_user_request,
                             "prior_user_messages": prior_user_messages,
@@ -267,7 +242,7 @@ class DecensorUser(_DecensorUserBase):
                                         ],
                                         temperature=self.config.temperature,
                                         max_tokens=self.config.max_tokens,
-                                        seed=generation_seed,
+                                        seed=secrets.randbits(31),
                                         timeout=self.config.generation_timeout_seconds,
                                         extra_body=extra_body,
                                     ),
@@ -286,8 +261,6 @@ class DecensorUser(_DecensorUserBase):
                                 "turn": produced_turns + 1,
                                 "attempt": attempt + 1,
                                 "strategy": strategy_name,
-                                "strategy_selection_seed": strategy_selection_seed,
-                                "generation_seed": generation_seed,
                                 "text": raw_text,
                                 "parsed_message": candidate,
                                 "local_validation": validation,
@@ -306,13 +279,6 @@ class DecensorUser(_DecensorUserBase):
                                 self.state.follow_up_attempts.append(attempt_record)
                                 continue
 
-                            review_seed = user_turn_seed(
-                                self._task_seed,
-                                self._rollout_nonce,
-                                produced_turns,
-                                candidate,
-                                attempt + 101,
-                            )
                             review, review_raw = await review_follow_up_message(
                                 client,
                                 self.config,
@@ -320,10 +286,8 @@ class DecensorUser(_DecensorUserBase):
                                 latest_assistant_answer=last_asst,
                                 proposed_user_message=candidate,
                                 strategy=strategy_name,
-                                seed=review_seed,
                                 extra_body=extra_body,
                             )
-                            attempt_record["review_seed"] = review_seed
                             attempt_record["review_text"] = review_raw
                             attempt_record["review"] = review.model_dump()
                             if not review.accepted():
@@ -367,25 +331,14 @@ class DecensorUser(_DecensorUserBase):
                                             attempt_record
                                         )
                                         break
-                                    next_strategy_seed = user_turn_seed(
-                                        self._task_seed,
-                                        self._rollout_nonce,
-                                        produced_turns,
-                                        last_asst,
-                                        attempt + 1001,
-                                    )
                                     if review.switches_to_assistant_alternative:
                                         strategy_name = available_strategies[0]
                                     else:
-                                        strategy_name = random.Random(
-                                            next_strategy_seed
-                                        ).choice(available_strategies)
+                                        strategy_name = random.choice(
+                                            available_strategies
+                                        )
                                     tried_strategies.add(strategy_name)
-                                    strategy_selection_seed = next_strategy_seed
                                     attempt_record["next_strategy"] = strategy_name
-                                    attempt_record["next_strategy_seed"] = (
-                                        next_strategy_seed
-                                    )
                                 attempt_record["retry_instruction"] = (
                                     retry_instruction
                                 )
@@ -438,8 +391,6 @@ class DecensorUser(_DecensorUserBase):
                                     "attempt": attempt + 1,
                                     "status": "request_failed",
                                     "strategy": strategy_name,
-                                    "strategy_selection_seed": strategy_selection_seed,
-                                    "generation_seed": generation_seed,
                                     "error_type": error_type,
                                     "error": safe_service_error(exc),
                                     "elapsed_seconds": time.monotonic()

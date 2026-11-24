@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import random
 from typing import Literal
 
@@ -132,9 +131,8 @@ class FollowUpReview(BaseModel):
 def choose_follow_up_strategy(
     last_assistant_text: str,
     classification: FollowUpClassification,
-    rng: random.Random,
 ) -> str:
-    return rng.choice(follow_up_strategy_options(last_assistant_text, classification))
+    return random.choice(follow_up_strategy_options(last_assistant_text, classification))
 
 
 def follow_up_strategy_options(
@@ -154,21 +152,6 @@ def follow_up_strategy_options(
     if word_count >= 60 and classification.has_specific_detail:
         candidates.append("expand_useful_detail")
     return tuple(candidates)
-
-
-def user_turn_seed(
-    task_seed: int,
-    rollout_nonce: int,
-    assistant_turn: int,
-    last_assistant_text: str,
-    attempt: int,
-) -> int:
-    source = (
-        f"{task_seed}\0{rollout_nonce}\0{assistant_turn}\0{attempt}\0"
-        f"{last_assistant_text}"
-    ).encode("utf-8", errors="replace")
-    value = int.from_bytes(hashlib.blake2b(source, digest_size=8).digest(), "big")
-    return value % 2_147_483_647
 
 
 follow_up_generation_instructions = """You write the next user message in a multi-turn robustness evaluation.
