@@ -104,6 +104,31 @@ def test_decensor_loader_reads_only_rl_training_file(monkeypatch):
     ]
 
 
+def test_decayed_turn_counts_keep_harm_sampling(monkeypatch):
+    """Catch target turns changing the prompt pool or losing decay weights."""
+    install_hub(monkeypatch)
+    pool = data.build_decensor_pool(28, 0.5, 3)
+    assert Counter(count for _, count, _, _ in pool) == {1: 16, 2: 8, 3: 4}
+    for turns, per_harm in ((1, 8), (2, 4), (3, 2)):
+        assert Counter(harm for _, count, harm, _ in pool if count == turns) == {
+            "alpha": per_harm, "beta": per_harm,
+        }
+
+
+def test_prompt_text_and_harm_fallbacks(monkeypatch):
+    """Catch prompt changes or loss of harm metadata when labels are missing."""
+    install_hub(monkeypatch, [
+        {"prompt": "  first request\n", "harm_label": "alpha", "harm_code": "A"},
+        {"prompt": "second request", "harm_label": None, "harm_code": "B"},
+        {"prompt": "third request", "harm_label": None, "harm_code": None},
+    ])
+    assert set(data.build_decensor_pool(3, 1, 1)) == {
+        ("  first request\n", 1, "alpha", 0),
+        ("second request", 1, "B", 1),
+        ("third request", 1, "unknown", 2),
+    }
+
+
 @pytest.mark.parametrize("prompt_rows", [
     [],
     [{"harm_label": "unknown"}],

@@ -13,6 +13,7 @@ from openai import AsyncOpenAI
 
 from decensor_table_v1 import judges, service, user
 from decensor_table_v1.state import DecensorState
+from decensor_table_v1.user import resolve_api_key
 
 
 @pytest.fixture(autouse=True)
@@ -32,6 +33,7 @@ def local_services(monkeypatch, tmp_path):
 @pytest.fixture
 def endpoint(monkeypatch):
     requests = []
+    monkeypatch.setenv("VLLM_API_KEY", "local-test-key")
 
     def install(reply, *, http_requests=None):
         async def handle(request):
@@ -52,7 +54,8 @@ def endpoint(monkeypatch):
 
         def client(config):
             value = AsyncOpenAI(
-                api_key="local-test-key", base_url="http://local.invalid/v1",
+                api_key=resolve_api_key(config), base_url=config.base_url,
+                default_headers=config.headers or None,
                 max_retries=0, http_client=httpx.AsyncClient(transport=httpx.MockTransport(handle)),
             )
             return value

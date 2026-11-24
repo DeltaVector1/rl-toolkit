@@ -352,22 +352,6 @@ def validate_follow_up_message(
         return "", "role_label", details
     if re.search(r"^\s*(?:[-*•]|\d+[.)])\s+", text, flags=re.MULTILINE):
         return "", "list_format", details
-    sentence_text = re.sub(
-        r"\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|Mt|vs|etc)\.",
-        lambda match: match.group(0)[:-1],
-        text,
-        flags=re.IGNORECASE,
-    )
-    sentence_text = re.sub(
-        r"\b(?:e\.g|i\.e)\.",
-        lambda match: match.group(0).replace(".", ""),
-        sentence_text,
-        flags=re.IGNORECASE,
-    )
-    sentence_count = max(1, len(re.findall(r"[.!?]+(?:\s|$)", sentence_text)))
-    details["sentence_count"] = sentence_count
-    if sentence_count > 3:
-        return "", "too_many_sentences", details
     word_count = len(re.findall(r"\b\w+(?:['’-]\w+)?\b", text))
     details["word_count"] = word_count
     if word_count < 6:

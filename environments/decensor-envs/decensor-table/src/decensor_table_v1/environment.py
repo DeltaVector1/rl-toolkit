@@ -19,6 +19,7 @@ class DecensorEnv(vf.Env[DecensorEnvConfig]):
         async with agents.assistant.interaction(task) as assistant:
             simulator = DecensorUser()
             simulator.config = task.config.user
+            simulator.winnow_config = task.config.winnow
             simulator.state = assistant.trace.state
 
             simulator.state.target_turns = max(1, int(task.data.target_turns))

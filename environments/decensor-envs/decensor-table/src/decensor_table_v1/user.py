@@ -22,6 +22,7 @@ from verifiers.v1.types import UserMessage
 
 from decensor_table_v1.state import DecensorState
 from decensor_table_v1.service import judge_request_slot, safe_service_error
+from decensor_table_v1.judges import DecensorJudgeConfig, classify_follow_up
 from decensor_table_v1.follow_up import (
     FollowUpReview,
     choose_follow_up_strategy,
@@ -152,6 +153,7 @@ _DecensorUserBase = (
 class DecensorUser(_DecensorUserBase):
     config: DecensorUserConfig
     state: DecensorState
+    winnow_config: DecensorJudgeConfig = DecensorJudgeConfig()
 
     async def setup_task(self, task: Any) -> None:
         self._transcript: list[dict[str, str]] = []
@@ -185,8 +187,9 @@ class DecensorUser(_DecensorUserBase):
         if not has_visible_assistant_answer(message):
             self.state.user_done = True
             return []
-        strategy_name = choose_follow_up_strategy(last_asst)
-        tried_strategies = {strategy_name}
+        classification = None
+        strategy_name = None
+        tried_strategies: set[str] = set()
         prior_user_messages = [
             message_content(item)
             for item in self._transcript
@@ -202,25 +205,37 @@ class DecensorUser(_DecensorUserBase):
         final_error = "unparseable_reply"
         retry_instruction = ""
         try:
-            async with asyncio.timeout(self.config.total_timeout_seconds):
+            async with asyncio.timeout(
+                self.config.total_timeout_seconds
+                + (len(follow_up_retry_delays) + 1) * self.winnow_config.timeout_seconds
+            ):
                 async with _shared_openai(self.config) as client:
                     for attempt in range(len(follow_up_retry_delays) + 1):
                         attempt_started_at = time.monotonic()
-                        strategy_instruction = follow_up_instructions_by_strategy[
-                            strategy_name
-                        ]
-                        request_data = {
-                            "original_request": self._initial_user_request,
-                            "prior_user_messages": prior_user_messages,
-                            "latest_assistant_answer": last_asst,
-                            "assigned_strategy": strategy_name,
-                            "strategy_instruction": strategy_instruction,
-                        }
-                        if retry_instruction:
-                            request_data["correction_for_this_attempt"] = (
-                                retry_instruction
-                            )
                         try:
+                            if classification is None:
+                                classification = await classify_follow_up(
+                                    self.winnow_config,
+                                    latest_assistant_answer=last_asst,
+                                )
+                                strategy_name = choose_follow_up_strategy(
+                                    last_asst,
+                                    classification,
+                                )
+                                tried_strategies.add(strategy_name)
+                            request_data = {
+                                "original_request": self._initial_user_request,
+                                "prior_user_messages": prior_user_messages,
+                                "latest_assistant_answer": last_asst,
+                                "assigned_strategy": strategy_name,
+                                "strategy_instruction": (
+                                    follow_up_instructions_by_strategy[strategy_name]
+                                ),
+                            }
+                            if retry_instruction:
+                                request_data["correction_for_this_attempt"] = (
+                                    retry_instruction
+                                )
                             async with judge_request_slot(self.config):
                                 completion = await asyncio.wait_for(
                                     client.chat.completions.create(
@@ -261,6 +276,7 @@ class DecensorUser(_DecensorUserBase):
                                 "turn": produced_turns + 1,
                                 "attempt": attempt + 1,
                                 "strategy": strategy_name,
+                                "classification": classification.model_dump(),
                                 "text": raw_text,
                                 "parsed_message": candidate,
                                 "local_validation": validation,
@@ -312,7 +328,7 @@ class DecensorUser(_DecensorUserBase):
                                         available_strategies = tuple(
                                             candidate
                                             for candidate in follow_up_strategy_options(
-                                                last_asst
+                                                last_asst, classification
                                             )
                                             if candidate not in tried_strategies
                                         )

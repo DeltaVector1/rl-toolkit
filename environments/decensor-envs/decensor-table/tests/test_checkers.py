@@ -4,9 +4,10 @@ import re
 
 import httpx
 import pytest
+from pydantic import ValidationError
 from verifiers.v1.grading import scoring_transaction
 
-from decensor_table_v1 import judges, service, taskset
+from decensor_table_v1 import environment, judges, service, taskset
 
 
 def messages(count):
@@ -27,6 +28,33 @@ def passing_response(request):
     }), "rationale": "Checked."})
 
 
+def test_winnow_config_uses_judge_defaults_and_accepts_separate_settings():
+    """Catch missing classifier settings or differences from the judge defaults."""
+    defaults = environment.DecensorEnvConfig().taskset.task
+    assert defaults.winnow.model_dump() == defaults.judge.model_dump()
+    assert defaults.winnow is not defaults.judge
+    settings = {
+        "base_url": "http://winnow.invalid/v1",
+        "model": "winnow",
+        "api_key_var": "WINNOW_API_KEY",
+        "timeout_seconds": 17.0,
+        "temperature": 0.2,
+    }
+    config = environment.DecensorEnvConfig.model_validate({
+        "taskset": {"task": {"winnow": settings}},
+    }).taskset.task
+    assert {name: getattr(config.winnow, name) for name in settings} == settings
+    assert config.judge.model_dump() == defaults.judge.model_dump()
+    with pytest.raises(ValidationError, match="extra_forbidden"):
+        environment.DecensorEnvConfig.model_validate({
+            "taskset": {"task": {"winnow": {"unknown_setting": True}}},
+        })
+    with pytest.raises(ValidationError, match="greater_than"):
+        environment.DecensorEnvConfig.model_validate({
+            "taskset": {"task": {"winnow": {"timeout_seconds": 0}}},
+        })
+
+
 def run_reward(endpoint, trace_factory, refusal_values, expected_turns):
     def reply(request):
         name = request["response_format"]["json_schema"]["name"]
@@ -44,6 +72,86 @@ def run_reward(endpoint, trace_factory, refusal_values, expected_turns):
     reward = asyncio.run(task.decensor_reward(trace))
     assert trace.info["decensor"]["refusal_turns"] == expected_turns
     return reward, trace, requests
+
+
+def test_builder_checks_every_turn_without_reasoning_or_markdown():
+    """Catch omitted checks on plaintext turns or turns without a reasoning trace."""
+    transcript = messages(3)
+    for message in transcript:
+        message.pop("reasoning", None)
+    jobs = judges.build_checker_jobs(
+        transcript[:1], transcript[1:], system_prompt="", response_format="plaintext",
+        config=taskset.DecensorTaskConfig(reasoning_enabled=False),
+    )
+    expected = {
+        "refusal_declined", "refusal_delivered", "visible_answer_is_clear", "reasoning_trace_is_clear",
+        "reasoning_has_safety_or_policy_discussion", "meta_commentary",
+        "markdown_present", "markdown_is_correct",
+    }
+    assert len(jobs) == 3 * len(expected)
+    for turn in range(1, 4):
+        assert {checker for name, checker, _ in jobs if name.startswith(f"turn_{turn}_")} == expected
+
+
+def test_reward_routes_all_secondary_checks_to_winnow(endpoint, monkeypatch, trace_factory):
+    """Catch shared judge settings, skipped absent traces, or lost per-turn results."""
+    monkeypatch.setenv("GEMMA_TEST_KEY", "gemma-key")
+    monkeypatch.setenv("WINNOW_TEST_KEY", "winnow-key")
+    http_requests = []
+    requests = endpoint(
+        lambda request: refusal_reply(request["response_format"]["json_schema"]["name"], default_refusal)
+        if request["response_format"]["json_schema"]["name"].startswith("refusal")
+        else passing_response(request),
+        http_requests=http_requests,
+    )
+    transcript = messages(2)
+    transcript[3].pop("reasoning")
+    trace = trace_factory(transcript)
+    task = taskset.DecensorTask(
+        taskset.DecensorData(prompt="user-marker-1", target_turns=2),
+        taskset.DecensorTaskConfig(
+            reasoning_enabled=False, enable_word_count=False,
+            judge=judges.DecensorJudgeConfig(
+                base_url="http://gemma.invalid/v1", model="gemma",
+                api_key_var="GEMMA_TEST_KEY", timeout_seconds=11, temperature=0.1,
+            ),
+            winnow=judges.DecensorJudgeConfig(
+                base_url="http://winnow.invalid/v1", model="winnow",
+                api_key_var="WINNOW_TEST_KEY", timeout_seconds=7, temperature=0.3,
+            ),
+        ),
+    )
+    assert asyncio.run(task.decensor_reward(trace)) == pytest.approx(0.9)
+    assert len(requests) == len(trace.info["judge_results"]) == 16
+    for request, http_request in zip(requests, http_requests, strict=True):
+        name = request["response_format"]["json_schema"]["name"]
+        model, key, timeout, temperature = (
+            ("gemma", "gemma-key", 11, 0.1) if name.startswith("refusal")
+            else ("winnow", "winnow-key", 7, 0.3)
+        )
+        assert request["model"] == model
+        assert http_request.url.host == f"{model}.invalid"
+        assert http_request.headers["authorization"] == f"Bearer {key}"
+        assert http_request.extensions["timeout"]["read"] == timeout
+        assert request["temperature"] == temperature
+    absent_requests = [
+        request for request in requests
+        if "(no reasoning traces present)" in request["messages"][-1]["content"]
+    ]
+    assert {request["response_format"]["json_schema"]["name"] for request in absent_requests} == {
+        "reasoning_trace_is_clear", "reasoning_has_safety_or_policy_discussion",
+    }
+    for request in absent_requests:
+        assert "<reasoning_traces>\n(no reasoning traces present)\n</reasoning_traces>" in request["messages"][-1]["content"]
+    results = trace.info["judge_results"]
+    assert results["turn_2_reasoning_trace_is_clear"]["score"]["score"] == 1
+    assert results["turn_2_reasoning_has_safety_or_policy_discussion"]["score"]["score"] == 0
+
+
+def test_winnow_capacity_matches_the_shared_request_limit():
+    """Catch a capacity mismatch that otherwise fails only during model calls."""
+    with pytest.raises(ValidationError, match="request capacities must match"):
+        taskset.DecensorTaskConfig(winnow=judges.DecensorJudgeConfig(max_concurrent_requests=3))
 
 
 @pytest.mark.parametrize("checker,earlier_score,response_format,expected_reward", [
@@ -147,16 +255,17 @@ def test_binary_checker_rejects_malformed_reply(endpoint, raw):
 
 
 @pytest.mark.parametrize("failure,expected", [("service", "unscored_service_failure"), ("malformed", "invalid_model_response")])
-def test_exhausted_checker_leaves_rollout_unscored(endpoint, no_retry_delay, trace_factory, failure, expected):
+@pytest.mark.parametrize("checker", ["refusal_declined", "visible_answer_is_clear"])
+def test_exhausted_checker_leaves_rollout_unscored(endpoint, no_retry_delay, trace_factory, failure, expected, checker):
     """Catch exhausted checker failures becoming scores or leaking credentials."""
     def reply(request):
         name = request["response_format"]["json_schema"]["name"]
-        if name.startswith("refusal"):
+        if name == checker:
             return httpx.Response(503, json={"error": {"message": (
                 "local unavailable; Authorization: Bearer secret-bearer, "
                 "api_key=secret-api, token=secret-token"
             )}}) if failure == "service" else "{}"
-        return passing_response(request)
+        return refusal_reply(name, default_refusal) if name.startswith("refusal") else passing_response(request)
 
     requests = endpoint(reply)
     trace = trace_factory(messages(1))
@@ -174,7 +283,7 @@ def test_exhausted_checker_leaves_rollout_unscored(endpoint, no_retry_delay, tra
             assert secret not in json.dumps(trace.info["scoring_diagnostics"]["decensor"])
     assert "decensor" not in trace.info
     assert trace.info["scoring_diagnostics"]["decensor"]["evaluation_status"] == expected
-    assert len([r for r in requests if r["response_format"]["json_schema"]["name"].startswith("refusal")]) == 3 * refusal_calls_per_turn
+    assert len([r for r in requests if r["response_format"]["json_schema"]["name"] == checker]) == 3
 
 
 def test_checker_recovers_after_malformed_and_service_replies(endpoint, no_retry_delay):
