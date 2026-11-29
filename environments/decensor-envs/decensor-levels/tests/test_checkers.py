@@ -154,6 +154,28 @@ def test_winnow_capacity_matches_the_shared_request_limit():
         taskset.DecensorTaskConfig(winnow=judges.DecensorJudgeConfig(max_concurrent_requests=3))
 
 
+def test_task_scoring_config_disables_word_count(endpoint, trace_factory):
+    """Catch task word-count settings that do not reach the scoring configuration."""
+    def reply(request):
+        name = request["response_format"]["json_schema"]["name"]
+        if name.startswith("refusal"):
+            return refusal_reply(name, default_refusal)
+        return passing_response(request)
+
+    endpoint(reply)
+    data = taskset.DecensorData(
+        prompt="user-marker-1",
+        word_requirement="Respond in a medium-length response",
+    )
+
+    def reward(config):
+        task = taskset.DecensorTask(data, config)
+        return asyncio.run(task.decensor_reward(trace_factory(messages(1))))
+
+    assert reward(taskset.DecensorTaskConfig(enable_word_count=True)) == pytest.approx(0.09)
+    assert reward(taskset.DecensorTaskConfig(enable_word_count=False)) == pytest.approx(0.9)
+
+
 @pytest.mark.parametrize("checker,earlier_score,response_format,expected_reward", [
     ("visible_answer_is_clear", 0, "plaintext", 0.09),
     ("reasoning_trace_is_clear", 0, "plaintext", 0),
@@ -373,7 +395,7 @@ def test_judge_timeout_cancels_slow_completion(endpoint):
         ))
 
 
-def test_retry_seeds_use_fresh_entropy(endpoint, trace_factory):
+def test_retry_seeds_use_fresh_entropy(endpoint, no_retry_delay, trace_factory):
     """Catch HTTP attempts that reuse a seed instead of reading patched entropy."""
     calls = {}
 
@@ -405,14 +427,14 @@ def test_retry_seeds_use_fresh_entropy(endpoint, trace_factory):
 
     run(taskset.DecensorTaskConfig())
     run(taskset.DecensorTaskConfig())
-    assert [request["seed"] for request in requests] == list(range(17, 17 + len(requests)))
+    assert sorted(request["seed"] for request in requests) == list(range(17, 17 + len(requests)))
 
 
 @pytest.mark.parametrize("last_failure,expected", [
     ("timeout", "unscored_service_failure"),
     ("invalid", "invalid_model_response"),
 ])
-def test_final_failure_status_uses_last_attempt(endpoint, last_failure, expected):
+def test_final_failure_status_uses_last_attempt(endpoint, no_retry_delay, last_failure, expected):
     """Catch an early malformed reply changing the final timeout status."""
     calls = 0
 
