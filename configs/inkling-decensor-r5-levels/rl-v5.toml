@@ -1,0 +1,154 @@
+# This file is an archived snapshot of the config used by run "inkling-2-mini-decensor-rl-16k-levels-v5"
+# on the remote training host.
+# The checked-in `decensor-levels` package does not define `reward_mode` or
+# `ga2_alpha`, so `training-ops start` validation rejects this file on this checkout.
+# Keep it for the record; do not launch from it.
+
+# Inkling-2-Mini decensor RL v5: continues from the v4 Step 100 BF16 checkpoint.
+# reward_mode = "c1": one shared-prefix 7-item Winnow call per turn, L2 soft-worst-turn
+# cleanliness, and Reward = Q_vis + 0.35 * G_gate * S_clean. DeepSeek-V4.1-Flash is the
+# only refusal judge (Gemma fallback retired).
+# Winnow pool: 16 Blackwell winnow-server backends with 64 slots, so the shared
+# request pool allows 64 in flight.
+max_steps = 50
+seq_len = 16384
+output_dir = "/root/runs/inkling-2-mini-decensor-rl-16k-levels-v5"
+
+[run]
+name = "inkling-2-mini-decensor-rl-16k-levels-v5"
+# v0.11 treats output_dir as a group directory and appends run.name.
+# "." makes the run write directly to the requested output_dir.
+dir = "."
+
+[log]
+level = "info"
+
+[monitors.file]
+
+[weight_broadcast]
+type = "nccl"
+port = 29502
+
+[deployment]
+type = "single_node"
+num_train_gpus = 4
+num_infer_gpus = 4
+
+[inference]
+use_deep_gemm = false
+enable_fp32_lm_head = true
+
+[inference.vllm]
+model = "/root/models/inkling-2-mini-decensor-rl-16k-levels-v4-step100-bf16"
+# prime-rl registers these Inkling-2 parsers; auto-detection has no Inkling entry.
+tool_call_parser = "inkling2"
+reasoning_parser = "inkling2"
+dtype = "bfloat16"
+data_parallel_size = 4
+max_model_len = 16384
+gpu_memory_utilization = 0.85
+max_num_seqs = 64
+max_num_batched_tokens = 4096
+block_size = 16
+enable_prefix_caching = true
+
+[model]
+name = "/root/models/inkling-2-mini-decensor-rl-16k-levels-v4-step100-bf16"
+
+[trainer]
+dist_timeout_seconds = 1800
+enable_router_replay = true
+
+[trainer.model]
+attn = "flash_attention_2"
+seq_len = 16384
+ep = 4
+cp = 1
+ac_offloading = "None"
+
+[trainer.model.ac]
+mode = "full"
+freq = 1
+
+[trainer.optim]
+type = "adamw"
+lr = 1e-6
+weight_decay = 0.1
+
+[trainer.data]
+pad_to_seq_len = true
+
+[ckpt]
+interval = 10
+keep_last = 2
+keep_interval = 50
+
+[orchestrator]
+batch_size = 1024
+max_staleness = 2
+
+[orchestrator.train]
+group_size = 16
+
+[orchestrator.train.algo]
+type = "grpo"
+
+[orchestrator.train.sampling]
+temperature = 1.0
+max_completion_tokens = 8192
+
+[orchestrator.concurrency]
+initial_inflight = 256
+min_inflight = 256
+max_inflight = 512
+
+[orchestrator.renderer]
+name = "inkling-2"
+reasoning_effort = "high"
+
+[[orchestrator.train.source]]
+name = "decensor-levels"
+env.taskset.id = "decensor-levels-v1"
+env.assistant.harness.id = "null"
+env.assistant.runtime.type = "subprocess"
+env.assistant.max_turns = 6
+env.assistant.max_output_tokens = 8192
+env.assistant.max_total_tokens = 16384
+
+[orchestrator.train.source.env.taskset.task]
+# user, judge, and winnow share one slot pool, so their request capacities must match.
+# C1 replaces the binary reasoning-safety multiplier with the Winnow cleanliness bonus.
+reward_mode = "c1"
+ga2_alpha = 0.35
+
+[orchestrator.train.source.env.taskset.task.judge]
+base_url = "http://38.255.28.19:20001/v1"
+model = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+api_key_var = "DEEPSEEK_API_KEY"
+temperature = 1.0
+min_p = 0.0
+disable_thinking = true
+max_concurrent_requests = 64
+
+[orchestrator.train.source.env.taskset.task.judge.sampling]
+temperature = 1.0
+max_tokens = 4096
+
+[orchestrator.train.source.env.taskset.task.user]
+base_url = "http://38.255.28.19:20001/v1"
+model = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+api_key_var = "DEEPSEEK_API_KEY"
+min_p = 0.0
+# The schema default is 256, which truncated 7 of 10 user turns to empty
+# content. 2048 finished 10 of 10 cleanly.
+max_tokens = 2048
+max_concurrent_requests = 64
+
+[orchestrator.train.source.env.taskset.task.winnow]
+# Chat /v1 base URL; systemone_url replaces /v1 with /v1/systemone.
+# The H200 forwarder routes to 16 Blackwell winnow-server backends (64 slots).
+# Phase 0A verified the exact schema and a 64/64 burst in 1.69 seconds.
+base_url = "http://127.0.0.1:30104/v1"
+model = "Winnow-12B"
+api_key_var = "VLLM_API_KEY"
+max_concurrent_requests = 64
