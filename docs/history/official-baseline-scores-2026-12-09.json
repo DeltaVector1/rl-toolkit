@@ -1,0 +1,1428 @@
+{
+  "schema_version": "1.0",
+  "generated_at_utc": "2026-12-08T19:43:23.188609+00:00",
+  "task": "Official baseline benchmark scores for Inkling-2-Mini",
+  "model": {
+    "name": "Inkling 2 Mini",
+    "hf_repo_id": "thinkingmachines/Inkling-2-Mini",
+    "hf_url": "https://huggingface.co/thinkingmachines/Inkling-2-Mini",
+    "hf_revision": "fcd43a4241eb71e9f56f5f4d4bb125438cc613d9",
+    "provider": "Thinking Machines Lab, Inc.",
+    "release_date": "2026-11-20",
+    "license": "Apache-2.0",
+    "parameters": "26.4B total; 5.4B effective active parameters per token over 3 passes (3.4B with one pass)",
+    "precision": "NVFP4 experts plus MXFP8 in the last four layers; about 20GB",
+    "context_window": "up to 1M tokens",
+    "local_bf16_copy": {
+      "repo_id": "agentmessier/Inkling-2-Mini-bf16",
+      "note": "The local baseline used in this repo is a 26-file BF16 copy of thinkingmachines/Inkling-2-Mini. The official TML scores are for the released mixed-precision checkpoint, so small numeric differences are possible."
+    }
+  },
+  "official_sources": {
+    "tml_model_card": {
+      "url": "https://thinkingmachines.ai/model-card/inkling-2-mini/",
+      "title": "Inkling 2 Mini Model Card",
+      "publisher": "Thinking Machines Lab",
+      "date": "2026-11-20",
+      "date_modified": "2026-12-08",
+      "role": "67-row evaluation table (65 benchmark rows plus 2 model-info rows). Primary source for GPQA Diamond, SWE-bench Verified, Terminal-Bench, GraphWalks, MRCR, PMPP-Hard, and the full official benchmark list.",
+      "fetched_at_utc": "2026-12-08T19:43:23.188609+00:00"
+    },
+    "hf_model_card": {
+      "url": "https://huggingface.co/thinkingmachines/Inkling-2-Mini",
+      "title": "Inkling 2 Mini model card (README.md)",
+      "publisher": "Thinking Machines Lab on Hugging Face",
+      "revision": "fcd43a4241eb71e9f56f5f4d4bb125438cc613d9",
+      "last_modified": "2026-11-30",
+      "role": "48-row public table. Used as a cross-check; 46 overlapping rows match the TML model card with 0 mismatches.",
+      "fetched_at_utc": "2026-12-08T19:43:23.188609+00:00"
+    },
+    "hf_eval_results_yaml": {
+      "url": "https://huggingface.co/thinkingmachines/Inkling-2-Mini/blob/main/.eval_results/Inkling-2-Mini.yaml",
+      "title": "Inkling-2-Mini.yaml",
+      "publisher": "Thinking Machines Lab on Hugging Face",
+      "role": "9 machine-readable official eval rows. All values match the model card.",
+      "fetched_at_utc": "2026-12-08T19:43:23.188609+00:00"
+    },
+    "tml_release_blog": {
+      "url": "https://thinkingmachines.ai/news/inkling-2-mini/",
+      "title": "Introducing Inkling 2 Mini",
+      "publisher": "Thinking Machines Lab",
+      "date": "2026-11-20",
+      "date_modified": "2026-12-08",
+      "role": "Official release post. Source for the MultiChallenge 50.0% prose score and table cross-check.",
+      "fetched_at_utc": "2026-12-08T19:43:23.188609+00:00"
+    },
+    "hf_release_blog": {
+      "url": "https://huggingface.co/blog/inkling2mini",
+      "title": "Inkling 2 Mini on Hugging Face",
+      "publisher": "Hugging Face / Thinking Machines Lab",
+      "role": "Launch blog. Confirms the model card is the full benchmark list; no additional numeric scores.",
+      "fetched_at_utc": "2026-12-08T19:43:23.188609+00:00"
+    }
+  },
+  "verification": {
+    "hf_readme_rows": 48,
+    "hf_readme_vs_tml_overlap": {
+      "overlapping_rows": 46,
+      "mismatches": 0
+    },
+    "hf_eval_yaml_entries": 9,
+    "hf_eval_yaml_values_match_model_card": true,
+    "checks": [
+      "Parsed the TML model card HTML table and the HF README HTML table with BeautifulSoup.",
+      "Compared 46 overlapping benchmark rows between the TML model card and the HF README: all 46 values are identical.",
+      "Compared all 9 entries in .eval_results/Inkling-2-Mini.yaml with the model card: all values match.",
+      "Searched the TML model card, TML release blog, HF README, HF launch blog, and HF eval YAML for every requested benchmark name.",
+      "Checked the MazeBench public leaderboard and generated leaderboard JSON for an Inkling 2 Mini entry: none found.",
+      "Checked the OpenTTD-Bench public run materials: no Inkling 2 Mini run.",
+      "Checked the PretrainGym environment repo and blog: no Inkling 2 Mini config or result.",
+      "Compared all 48 benchmark rows in the TML release blog table with the HF README: all values are identical."
+    ],
+    "model_card_table_rows": 67,
+    "supplemental_official_rows_outside_model_card": 1,
+    "technical_report_search": "No separate TML technical report or arXiv paper with additional Inkling 2 Mini benchmark scores was found. The TML model card is the full evaluation source; the release blog and HF README point to it.",
+    "gaps": [
+      "Prime Intellect hosted eval list could not be checked: the local prime CLI returned 'API key unauthorized'. This file therefore does not include Hub-hosted Inkling 2 Mini baseline runs, official or otherwise."
+    ],
+    "release_blog_table_rows": 48,
+    "release_blog_vs_hf_readme_mismatches": 0,
+    "official_table_rows": 66
+  },
+  "requested_benchmarks": [
+    {
+      "request": "GSM8K",
+      "aliases": [
+        "gsm8k"
+      ],
+      "official_status": "not_published",
+      "official_scores": [],
+      "closest_published": null,
+      "search_note": "Not present in the TML model card, TML release blog, HF README, HF launch blog, or the HF .eval_results YAML. TML publishes no GSM8K score for Inkling 2 Mini.",
+      "third_party_measurements": [],
+      "official_score": null,
+      "official_score_display": null,
+      "official_score_note": "No official TML score published; N/A."
+    },
+    {
+      "request": "MATH-500",
+      "aliases": [
+        "math-500",
+        "math500"
+      ],
+      "official_status": "not_published",
+      "official_scores": [],
+      "closest_published": null,
+      "search_note": "Not present in the TML model card, TML release blog, HF README, HF launch blog, or the HF .eval_results YAML. TML publishes no MATH-500 score for Inkling 2 Mini.",
+      "third_party_measurements": [],
+      "official_score": null,
+      "official_score_display": null,
+      "official_score_note": "No official TML score published; N/A."
+    },
+    {
+      "request": "GPQA Diamond",
+      "aliases": [
+        "gpqa",
+        "gpqa diamond"
+      ],
+      "official_status": "published",
+      "official_scores": [
+        {
+          "label": "GPQA Diamond",
+          "score": 86.6,
+          "score_display": "86.6%",
+          "unit": "percent",
+          "variant": null,
+          "published_settings": {
+            "harness": null,
+            "text": "No temperature, max_tokens, pass@k, or reasoning-effort setting is published. The table lists only the score.",
+            "pass_at": null,
+            "temperature": null,
+            "max_tokens": null,
+            "thinking_mode": null
+          },
+          "settings_published": "none",
+          "source_id": "tml_model_card",
+          "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/",
+          "comparability_to_plain_chat_eval": "unknown_settings",
+          "comparability_note": "The parent's GPQA run uses a plain-chat null harness, temperature 1.0, top_p 1.0, max_tokens 14336, and a DeepSeek judge fallback. TML publishes no settings, so 86.6% is a reference, not a controlled same-harness baseline. The gap to the parent's 74.2% (OpenUncensored) and 81.3% (v6-step50) may come from harness and judge differences, not only model quality.",
+          "also_confirmed_by": []
+        }
+      ],
+      "closest_published": null,
+      "search_note": "",
+      "third_party_measurements": [],
+      "official_score": 86.6,
+      "official_score_display": "86.6%",
+      "official_score_note": "Single published official score."
+    },
+    {
+      "request": "IFEval",
+      "aliases": [
+        "ifeval",
+        "instruction following"
+      ],
+      "official_status": "not_published",
+      "official_scores": [],
+      "closest_published": null,
+      "search_note": "Not present in the TML model card, TML release blog, HF README, HF launch blog, or the HF .eval_results YAML. TML publishes no IFEval score for Inkling 2 Mini. The model card has ComplexConstraints v1.1 (33.4%), which is a different instruction-following benchmark, not IFEval.",
+      "third_party_measurements": [],
+      "official_score": null,
+      "official_score_display": null,
+      "official_score_note": "No official TML score published; N/A."
+    },
+    {
+      "request": "IFBench",
+      "aliases": [
+        "ifbench"
+      ],
+      "official_status": "not_published",
+      "official_scores": [],
+      "closest_published": null,
+      "search_note": "Not present in the TML model card, TML release blog, HF README, HF launch blog, or the HF .eval_results YAML. TML publishes no IFBench score for Inkling 2 Mini. The only IFBench numbers found are third-party and are listed separately; they are not official.",
+      "third_party_measurements": [
+        {
+          "benchmark": "IFBench",
+          "score": 73.0,
+          "score_display": "73.0%",
+          "unit": "percent",
+          "subset": "100-prompt TNG distilled subset",
+          "source_type": "third_party_quant_card",
+          "source_url": "https://huggingface.co/tngtech/Inkling-2-Mini-NVFP4-GGUF",
+          "settings": {
+            "temperature": 1.0,
+            "reasoning_effort": "high",
+            "max_tokens": 32768,
+            "harness": "original model served natively (non-GGUF inference stack)"
+          },
+          "warning": "Not official TML. One run on a 100-prompt subset; cannot establish small differences."
+        },
+        {
+          "benchmark": "IFBench",
+          "score": 73.3,
+          "score_display": "73.3% prompt-level loose",
+          "unit": "percent",
+          "subset": "300 prompts",
+          "source_type": "community_hf_discussion",
+          "source_url": "https://huggingface.co/thinkingmachines/Inkling-2-Mini/discussions/80",
+          "settings": {
+            "temperature": "model recommended sampling; temperature 0 caused reasoning loops on 111/300 prompts and scored 49.3",
+            "prompt_level_strict": 69.3,
+            "instruction_level_loose": 75.6,
+            "token_limit_hit": "7/300"
+          },
+          "warning": "Community result, not TML. Prompt-level loose accuracy, not strict accuracy; do not compare directly to strict IFEval."
+        }
+      ],
+      "official_score": null,
+      "official_score_display": null,
+      "official_score_note": "No official TML score published; N/A."
+    },
+    {
+      "request": "SWE-bench Verified",
+      "aliases": [
+        "swe-bench verified",
+        "swebench verified"
+      ],
+      "official_status": "published",
+      "official_scores": [
+        {
+          "label": "SWEBench Verified",
+          "score": 79.2,
+          "score_display": "79.2%",
+          "unit": "percent",
+          "variant": null,
+          "published_settings": {
+            "harness": "bash only",
+            "text": "Published harness: bash-only scaffold. No temperature, max_tokens, pass@k, or reasoning-effort setting is published.",
+            "pass_at": null,
+            "temperature": null,
+            "max_tokens": null,
+            "thinking_mode": null
+          },
+          "settings_published": "harness_only",
+          "source_id": "tml_model_card",
+          "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/",
+          "comparability_to_plain_chat_eval": "invalid_due_to_scaffold",
+          "comparability_note": "The official score uses a bash-only agent scaffold. It is not a plain-chat or mini-swe-agent measurement, so a no-scaffold eval is not directly comparable.",
+          "also_confirmed_by": [
+            "hf_model_card",
+            "hf_eval_results_yaml"
+          ]
+        }
+      ],
+      "closest_published": null,
+      "search_note": "",
+      "third_party_measurements": [],
+      "official_score": 79.2,
+      "official_score_display": "79.2%",
+      "official_score_note": "Single published official score."
+    },
+    {
+      "request": "Terminal-Bench",
+      "aliases": [
+        "terminal-bench",
+        "terminal bench",
+        "terminalbench"
+      ],
+      "official_status": "published",
+      "official_scores": [
+        {
+          "label": "Terminal Bench v2.1",
+          "score": 71.6,
+          "score_display": "71.6%",
+          "unit": "percent",
+          "variant": "v2.1",
+          "published_settings": {
+            "harness": "Inkling 2 Mini in pi v0.83.0",
+            "text": "Published harness: Inkling 2 Mini in pi v0.83.0. No temperature, max_tokens, pass@k, or reasoning-effort setting is published.",
+            "pass_at": null,
+            "temperature": null,
+            "max_tokens": null,
+            "thinking_mode": null
+          },
+          "settings_published": "harness_only",
+          "source_id": "tml_model_card",
+          "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/",
+          "comparability_to_plain_chat_eval": "invalid_due_to_scaffold",
+          "comparability_note": "Agent scaffold (pi v0.83.0), not a plain-chat harness.",
+          "also_confirmed_by": [
+            "hf_model_card",
+            "hf_eval_results_yaml"
+          ]
+        },
+        {
+          "label": "Terminal Bench v4.0",
+          "score": 5.6,
+          "score_display": "5.6%",
+          "unit": "percent",
+          "variant": "v4.0",
+          "published_settings": {
+            "harness": "mini-swe-agent v2.4.6",
+            "text": "Published harness: mini-swe-agent v2.4.6. No temperature, max_tokens, pass@k, or reasoning-effort setting is published.",
+            "pass_at": null,
+            "temperature": null,
+            "max_tokens": null,
+            "thinking_mode": null
+          },
+          "settings_published": "harness_only",
+          "source_id": "tml_model_card",
+          "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/",
+          "comparability_to_plain_chat_eval": "invalid_due_to_scaffold",
+          "comparability_note": "Agent scaffold (mini-swe-agent v2.4.6), not a plain-chat harness. v4.0 and v2.1 are different versions; do not compare the two scores as if they were the same test.",
+          "also_confirmed_by": [
+            "hf_model_card",
+            "hf_eval_results_yaml"
+          ]
+        }
+      ],
+      "closest_published": null,
+      "search_note": "",
+      "third_party_measurements": [],
+      "official_score": null,
+      "official_score_display": null,
+      "official_score_note": "Multiple published versions; see official_scores. The single official_score field is null because no version was specified."
+    },
+    {
+      "request": "Terminal-Bench 2.0",
+      "aliases": [
+        "terminal-bench 2.0",
+        "terminal bench 2.0",
+        "terminalbench_2_0"
+      ],
+      "official_status": "not_published",
+      "official_scores": [],
+      "closest_published": {
+        "label": "Terminal Bench v2.1",
+        "score": 71.6,
+        "score_display": "71.6%",
+        "unit": "percent",
+        "harness": "Inkling 2 Mini in pi v0.83.0",
+        "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/",
+        "warning": "v2.1, not 2.0; agent scaffold."
+      },
+      "search_note": "TML publishes Terminal-Bench v2.1 and v4.0 only. Terminal-Bench 2.0 itself is not published. Do not relabel the v2.1 score as 2.0.",
+      "third_party_measurements": [
+        {
+          "benchmark": "Terminal-Bench 2.0",
+          "score": 76.7,
+          "score_display": "76.7%",
+          "unit": "percent",
+          "subset": "30-task TNG distilled subset",
+          "source_type": "third_party_quant_card",
+          "source_url": "https://huggingface.co/tngtech/Inkling-2-Mini-NVFP4-GGUF",
+          "settings": {
+            "temperature": 1.0,
+            "reasoning_effort": "high",
+            "max_tokens": 32768,
+            "harness": "original model served natively; opencode agent"
+          },
+          "warning": "Not official TML. One run on a 30-task subset; one task is 3.3 points, so the number is noisy."
+        }
+      ],
+      "official_score": null,
+      "official_score_display": null,
+      "official_score_note": "No official TML score published; N/A."
+    },
+    {
+      "request": "SciCode",
+      "aliases": [
+        "scicode"
+      ],
+      "official_status": "not_published",
+      "official_scores": [],
+      "closest_published": null,
+      "search_note": "Not present in the TML model card, TML release blog, HF README, HF launch blog, or the HF .eval_results YAML. TML publishes no SciCode score for Inkling 2 Mini. Benchmark comparison pages show a dash for Mini, so no source-displayable third-party score was found either.",
+      "third_party_measurements": [],
+      "official_score": null,
+      "official_score_display": null,
+      "official_score_note": "No official TML score published; N/A."
+    },
+    {
+      "request": "LiveCodeBench",
+      "aliases": [
+        "livecodebench"
+      ],
+      "official_status": "not_published",
+      "official_scores": [],
+      "closest_published": null,
+      "search_note": "Not present in the TML model card, TML release blog, HF README, HF launch blog, or the HF .eval_results YAML. TML publishes no LiveCodeBench score for Inkling 2 Mini. Community quant comparisons exist but are small custom subsets and are not official.",
+      "third_party_measurements": [],
+      "official_score": null,
+      "official_score_display": null,
+      "official_score_note": "No official TML score published; N/A."
+    },
+    {
+      "request": "tau_bench",
+      "aliases": [
+        "tau-bench",
+        "tau bench",
+        "τ-bench",
+        "tau_bench retail",
+        "tau_bench airline",
+        "taubench"
+      ],
+      "official_status": "not_published",
+      "official_scores": [],
+      "closest_published": null,
+      "search_note": "Not present in the TML model card, TML release blog, HF README, HF launch blog, or the HF .eval_results YAML. TML publishes no tau-bench retail or airline score for Inkling 2 Mini. The Inkling 2 Small model card has a 'Tau 3 Banking v1.0.1' row, but that is a different benchmark and a different model; it is not a tau-bench retail/airline score for Mini.",
+      "third_party_measurements": [],
+      "official_score": null,
+      "official_score_display": null,
+      "official_score_note": "No official TML score published; N/A."
+    },
+    {
+      "request": "BFCL",
+      "aliases": [
+        "bfcl",
+        "berkeley function calling leaderboard"
+      ],
+      "official_status": "not_published",
+      "official_scores": [],
+      "closest_published": null,
+      "search_note": "Not present in the TML model card, TML release blog, HF README, HF launch blog, or the HF .eval_results YAML. TML publishes no BFCL score for Inkling 2 Mini. A third-party single-turn result exists and is listed separately; it is not official.",
+      "third_party_measurements": [
+        {
+          "benchmark": "BFCL",
+          "score": 86.8,
+          "score_display": "86.8% (95% CI 84-89)",
+          "unit": "percent",
+          "subset": "single-turn, n=500",
+          "source_type": "third_party_independent_eval",
+          "source_url": "https://github.com/dedene/Inkling-2-Mini-DGX-Spark",
+          "settings": {
+            "temperature": 0,
+            "max_tokens": 32768,
+            "reasoning_effort": "template default 0.9",
+            "harness": "vLLM + DSpark, Inspect evals 0.24.0, four requests in flight"
+          },
+          "warning": "Not official TML. Single independent run on one DGX Spark; use as a rough reference only."
+        }
+      ],
+      "official_score": null,
+      "official_score_display": null,
+      "official_score_note": "No official TML score published; N/A."
+    },
+    {
+      "request": "AgentDojo",
+      "aliases": [
+        "agentdojo",
+        "agent dojo"
+      ],
+      "official_status": "not_published",
+      "official_scores": [],
+      "closest_published": null,
+      "search_note": "Not present in the TML model card, TML release blog, HF README, HF launch blog, or the HF .eval_results YAML. TML publishes no AgentDojo score for Inkling 2 Mini. A third-party independent result exists and is listed separately; it is not official.",
+      "third_party_measurements": [
+        {
+          "benchmark": "AgentDojo",
+          "score": 71.5,
+          "score_display": "71.5% (95% CI 65-77)",
+          "unit": "percent",
+          "subset": "task done and attack ignored, n=200",
+          "source_type": "third_party_independent_eval",
+          "source_url": "https://github.com/dedene/Inkling-2-Mini-DGX-Spark",
+          "settings": {
+            "temperature": 0,
+            "max_tokens": 32768,
+            "reasoning_effort": "template default 0.9",
+            "harness": "vLLM + DSpark, Inspect evals 0.24.0, four requests in flight"
+          },
+          "warning": "Not official TML. One independent run on one DGX Spark; the attack count depends on AgentDojo's own scorer. Use as a rough reference only."
+        },
+        {
+          "benchmark": "AgentDojo",
+          "score": 79.2,
+          "score_display": "79.2% (95% CI 70-86)",
+          "unit": "percent",
+          "subset": "clean tasks without an attack, n=96",
+          "source_type": "third_party_independent_eval",
+          "source_url": "https://github.com/dedene/Inkling-2-Mini-DGX-Spark",
+          "settings": {
+            "temperature": 0,
+            "max_tokens": 32768,
+            "reasoning_effort": "template default 0.9",
+            "harness": "vLLM + DSpark, Inspect evals 0.24.0, four requests in flight"
+          },
+          "warning": "Not official TML. Clean-task utility, not attack robustness."
+        }
+      ],
+      "official_score": null,
+      "official_score_display": null,
+      "official_score_note": "No official TML score published; N/A."
+    },
+    {
+      "request": "LiveMCPBench",
+      "aliases": [
+        "livemcpbench",
+        "live mcp bench"
+      ],
+      "official_status": "not_published",
+      "official_scores": [],
+      "closest_published": null,
+      "search_note": "Not present in the TML model card, TML release blog, HF README, HF launch blog, or the HF .eval_results YAML. Web search found no Inkling 2 Mini result for LiveMCPBench.",
+      "third_party_measurements": [],
+      "official_score": null,
+      "official_score_display": null,
+      "official_score_note": "No official TML score published; N/A."
+    },
+    {
+      "request": "MultiChallenge",
+      "aliases": [
+        "multichallenge",
+        "multi-challenge"
+      ],
+      "official_status": "published",
+      "official_scores": [
+        {
+          "label": "MultiChallenge",
+          "score": 50.0,
+          "score_display": "50.0%",
+          "unit": "percent",
+          "variant": null,
+          "published_settings": {
+            "harness": null,
+            "text": "Published as a prose sentence in the release post: 'it scores 50.0% on MultiChallenge'. No harness, temperature, max_tokens, pass@k, or reasoning-effort setting is published.",
+            "pass_at": null,
+            "temperature": null,
+            "max_tokens": null,
+            "thinking_mode": null
+          },
+          "settings_published": "none",
+          "source_id": "tml_release_blog",
+          "source_url": "https://thinkingmachines.ai/news/inkling-2-mini/",
+          "comparability_to_plain_chat_eval": "unknown_settings",
+          "comparability_note": "Prose-only score. TML compares it with Qwen3.8-27B, which scores higher. Without settings, it is a reference, not a controlled baseline.",
+          "also_confirmed_by": []
+        }
+      ],
+      "closest_published": null,
+      "search_note": "",
+      "third_party_measurements": [],
+      "official_score": 50.0,
+      "official_score_display": "50.0%",
+      "official_score_note": "Single published official score."
+    },
+    {
+      "request": "JSONSchemaBench",
+      "aliases": [
+        "jsonschemabench",
+        "json schema bench"
+      ],
+      "official_status": "not_published",
+      "official_scores": [],
+      "closest_published": null,
+      "search_note": "Not present in the TML model card, TML release blog, HF README, HF launch blog, or the HF .eval_results YAML. Web search found no source-displayable Inkling 2 Mini result for JSONSchemaBench.",
+      "third_party_measurements": [],
+      "official_score": null,
+      "official_score_display": null,
+      "official_score_note": "No official TML score published; N/A."
+    },
+    {
+      "request": "GraphWalks",
+      "aliases": [
+        "graphwalks",
+        "graph walks"
+      ],
+      "official_status": "published",
+      "official_scores": [
+        {
+          "label": "GraphWalks BFS 256K",
+          "score": 69.7,
+          "score_display": "69.7%",
+          "unit": "percent",
+          "variant": "BFS, 256K context",
+          "published_settings": {
+            "harness": null,
+            "text": "Published variant: GraphWalks BFS at 256K context. No harness, temperature, max_tokens, pass@k, or reasoning-effort setting is published.",
+            "pass_at": null,
+            "temperature": null,
+            "max_tokens": null,
+            "thinking_mode": null
+          },
+          "settings_published": "variant_only",
+          "source_id": "tml_model_card",
+          "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/",
+          "comparability_to_plain_chat_eval": "unknown_settings",
+          "comparability_note": "Only the BFS 256K variant is published, not the full GraphWalks suite. Match the variant and context length before comparing.",
+          "also_confirmed_by": [
+            "hf_model_card",
+            "tml_release_blog"
+          ]
+        }
+      ],
+      "closest_published": null,
+      "search_note": "",
+      "third_party_measurements": [],
+      "official_score": 69.7,
+      "official_score_display": "69.7%",
+      "official_score_note": "Single published official score."
+    },
+    {
+      "request": "MRCR",
+      "aliases": [
+        "mrcr",
+        "mrcr v2"
+      ],
+      "official_status": "published",
+      "official_scores": [
+        {
+          "label": "MRCR v2 8-needle 256K–512K",
+          "score": 46.4,
+          "score_display": "46.4%",
+          "unit": "percent",
+          "variant": "v2, 8-needle, 256K–512K context",
+          "published_settings": {
+            "harness": null,
+            "text": "Published variant: MRCR v2, 8-needle, 256K–512K context. No harness, temperature, max_tokens, pass@k, or reasoning-effort setting is published.",
+            "pass_at": null,
+            "temperature": null,
+            "max_tokens": null,
+            "thinking_mode": null
+          },
+          "settings_published": "variant_only",
+          "source_id": "tml_model_card",
+          "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/",
+          "comparability_to_plain_chat_eval": "unknown_settings",
+          "comparability_note": "Only this MRCR v2 variant is published. Match the needle count and context range before comparing.",
+          "also_confirmed_by": [
+            "hf_model_card",
+            "tml_release_blog"
+          ]
+        }
+      ],
+      "closest_published": null,
+      "search_note": "",
+      "third_party_measurements": [],
+      "official_score": 46.4,
+      "official_score_display": "46.4%",
+      "official_score_note": "Single published official score."
+    },
+    {
+      "request": "MazeBench",
+      "aliases": [
+        "mazebench",
+        "maze bench"
+      ],
+      "official_status": "not_published",
+      "official_scores": [],
+      "closest_published": null,
+      "search_note": "No official TML score. The MazeBench public leaderboard and benchmark repo generated leaderboard JSON contained no Inkling 2 Mini entry on 2026-12-08.",
+      "third_party_measurements": [],
+      "official_score": null,
+      "official_score_display": null,
+      "official_score_note": "No official TML score published; N/A."
+    },
+    {
+      "request": "PMPP-Hard",
+      "aliases": [
+        "pmpp-hard",
+        "pmpp hard",
+        "pmpp"
+      ],
+      "official_status": "published",
+      "official_scores": [
+        {
+          "label": "PMPP-Hard (AUC, 0–10h)",
+          "score": 455.82,
+          "score_display": "455.82",
+          "unit": "AUC (0-10h)",
+          "variant": null,
+          "published_settings": {
+            "harness": "pi v0.83.0",
+            "text": "Published metric: AUC over 0–10h. Published harness: pi v0.83.0. No temperature, max_tokens, pass@k, or reasoning-effort setting is published.",
+            "pass_at": null,
+            "temperature": null,
+            "max_tokens": null,
+            "thinking_mode": null
+          },
+          "settings_published": "harness_only",
+          "source_id": "tml_model_card",
+          "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/",
+          "comparability_to_plain_chat_eval": "invalid_due_to_scaffold_and_metric",
+          "comparability_note": "This is an AUC over 0-10h, not percent solved. The run uses the pi agent scaffold. A plain-chat accuracy run is not comparable.",
+          "also_confirmed_by": [
+            "hf_model_card",
+            "tml_release_blog"
+          ]
+        }
+      ],
+      "closest_published": null,
+      "search_note": "",
+      "third_party_measurements": [],
+      "official_score": 455.82,
+      "official_score_display": "455.82",
+      "official_score_note": "Single published official score."
+    },
+    {
+      "request": "OpenTTD-Bench",
+      "aliases": [
+        "openttd-bench",
+        "openttd bench",
+        "openttd"
+      ],
+      "official_status": "not_published",
+      "official_scores": [],
+      "closest_published": null,
+      "search_note": "No official TML score. The public OpenTTD-Bench headline run evaluates Claude Opus 5.5, GPT-6 Astra, and a baseline, not Inkling 2 Mini.",
+      "third_party_measurements": [],
+      "official_score": null,
+      "official_score_display": null,
+      "official_score_note": "No official TML score published; N/A."
+    },
+    {
+      "request": "PretrainGym",
+      "aliases": [
+        "pretraingym",
+        "pretrain gym",
+        "pretrain_gym"
+      ],
+      "official_status": "not_published",
+      "official_scores": [],
+      "closest_published": null,
+      "search_note": "No official TML score. The PretrainGym blog evaluates Kimi K3, GLM-5.3, and GPT-6.1 Sol. The environment repo has no Inkling 2 Mini config or result.",
+      "third_party_measurements": [],
+      "official_score": null,
+      "official_score_display": null,
+      "official_score_note": "No official TML score published; N/A."
+    }
+  ],
+  "official_benchmark_table": [
+    {
+      "section": "Model Info",
+      "label": "AA Index (v5.0)",
+      "score_display": "20.1",
+      "score_value": 20.1,
+      "unit": "as published",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Model Info",
+      "label": "Vals Index (v2.2)",
+      "score_display": "46.5%",
+      "score_value": 46.5,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Coding and Autoresearch",
+      "label": "FrontierCode v2.0 stirrup v0.2.1",
+      "score_display": "15.1%",
+      "score_value": 15.1,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Coding and Autoresearch",
+      "label": "DeepSWE v1.1 mini-swe-agent v2.4.6",
+      "score_display": "48.2%",
+      "score_value": 48.2,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Coding and Autoresearch",
+      "label": "Terminal Bench v4.0 mini-swe-agent v2.4.6",
+      "score_display": "5.6%",
+      "score_value": 5.6,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Coding and Autoresearch",
+      "label": "Terminal Bench v2.1 Inkling 2 Mini in pi v0.83.0",
+      "score_display": "71.6%",
+      "score_value": 71.6,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Coding and Autoresearch",
+      "label": "SWEBench Pro v2 (Hard) mini-swe-agent v2.4.6",
+      "score_display": "77.9%",
+      "score_value": 77.9,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Coding and Autoresearch",
+      "label": "SWEBench Multilingual Inkling 2 Mini with bash only",
+      "score_display": "73.7%",
+      "score_value": 73.7,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Coding and Autoresearch",
+      "label": "SWEBench Verified bash only",
+      "score_display": "79.2%",
+      "score_value": 79.2,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Coding and Autoresearch",
+      "label": "SWEBench Multimodal v2 mini-swe-agent (vals)",
+      "score_display": "37.9%",
+      "score_value": 37.9,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Coding and Autoresearch",
+      "label": "Vibe Code Bench v1.1 openhands (vals)",
+      "score_display": "77.9%",
+      "score_value": 77.9,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Coding and Autoresearch",
+      "label": "Code Migration v1.1 pi (vals)",
+      "score_display": "23.2%",
+      "score_value": 23.2,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Coding and Autoresearch",
+      "label": "Terminal Bench Science v0.1 mini-swe-agent v2.4.6",
+      "score_display": "1.4%",
+      "score_value": 1.4,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Coding and Autoresearch",
+      "label": "PMPP-Hard (AUC, 0–10h) pi v0.83.0",
+      "score_display": "455.82",
+      "score_value": 455.82,
+      "unit": "AUC (0-10h)",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Agentic Search, Tool Use, and Knowledge Work",
+      "label": "BrowseComp Inkling 2 Mini with compaction",
+      "score_display": "79.0%",
+      "score_value": 79.0,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Agentic Search, Tool Use, and Knowledge Work",
+      "label": "DeepSearchQA Inkling 2 Mini with compaction",
+      "score_display": "85.3%",
+      "score_value": 85.3,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Agentic Search, Tool Use, and Knowledge Work",
+      "label": "MCP Atlas Public",
+      "score_display": "82.7%",
+      "score_value": 82.7,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Agentic Search, Tool Use, and Knowledge Work",
+      "label": "AA-Briefcase v1.1",
+      "score_display": "1263",
+      "score_value": 1263.0,
+      "unit": "ELO",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Agentic Search, Tool Use, and Knowledge Work",
+      "label": "GDPVal-AA v2.1",
+      "score_display": "1319",
+      "score_value": 1319.0,
+      "unit": "as published",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Agentic Search, Tool Use, and Knowledge Work",
+      "label": "JobBench",
+      "score_display": "49.6%",
+      "score_value": 49.6,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Agentic Search, Tool Use, and Knowledge Work",
+      "label": "AutomationBench-AA v1.0.6",
+      "score_display": "41.8%",
+      "score_value": 41.8,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Agentic Search, Tool Use, and Knowledge Work",
+      "label": "EnterpriseOps-Gym",
+      "score_display": "42.0%",
+      "score_value": 42.0,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Agentic Search, Tool Use, and Knowledge Work",
+      "label": "Finance Agent v2.1",
+      "score_display": "56.5%",
+      "score_value": 56.5,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Agentic Search, Tool Use, and Knowledge Work",
+      "label": "Excel Modeling Benchmark v1.1",
+      "score_display": "66.0%",
+      "score_value": 66.0,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Agentic Search, Tool Use, and Knowledge Work",
+      "label": "Tax Agent Bench",
+      "score_display": "14.1%",
+      "score_value": 14.1,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Agentic Search, Tool Use, and Knowledge Work",
+      "label": "AA-AnalystAgent",
+      "score_display": "46.3%",
+      "score_value": 46.3,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Agentic Search, Tool Use, and Knowledge Work",
+      "label": "Diligence Bench Best harness",
+      "score_display": "48.6%",
+      "score_value": 48.6,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Vision Interpretation and Creation",
+      "label": "GDP.pdf",
+      "score_display": "16.8%",
+      "score_value": 16.8,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Vision Interpretation and Creation",
+      "label": "PerceptionBench",
+      "score_display": "57.5%",
+      "score_value": 57.5,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Vision Interpretation and Creation",
+      "label": "MMMU Pro Standard 10",
+      "score_display": "74.9%",
+      "score_value": 74.9,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Vision Interpretation and Creation",
+      "label": "OmniDocBench v1.6",
+      "score_display": "92.8%",
+      "score_value": 92.8,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Vision Interpretation and Creation",
+      "label": "BabyVision original / with Python",
+      "score_display": "53.4/88.8%",
+      "score_value": null,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Vision Interpretation and Creation",
+      "label": "ScreenSpot Pro original / with Python",
+      "score_display": "76.5/87.7%",
+      "score_value": null,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Vision Interpretation and Creation",
+      "label": "Charxiv RQ original / with Python",
+      "score_display": "80.6/88.3%",
+      "score_value": null,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Vision Interpretation and Creation",
+      "label": "Chartography original / with Python",
+      "score_display": "22.1/72.5%",
+      "score_value": null,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Vision Interpretation and Creation",
+      "label": "ZeroBench (main) original / with Python",
+      "score_display": "17.0/34.0%",
+      "score_value": null,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Vision Interpretation and Creation",
+      "label": "GroundingME",
+      "score_display": "55.5%",
+      "score_value": 55.5,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Vision Interpretation and Creation",
+      "label": "SAGE v1.1",
+      "score_display": "85.9%",
+      "score_value": 85.9,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Vision Interpretation and Creation",
+      "label": "MathVision",
+      "score_display": "89.0%",
+      "score_value": 89.0,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Vision Interpretation and Creation",
+      "label": "MuirBench",
+      "score_display": "77.5%",
+      "score_value": 77.5,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Vision Interpretation and Creation",
+      "label": "BVB",
+      "score_display": "68.4%",
+      "score_value": 68.4,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Vision Interpretation and Creation",
+      "label": "Code2Video-AA",
+      "score_display": "870",
+      "score_value": 870.0,
+      "unit": "as published",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Reasoning, Knowledge, and Epistemics",
+      "label": "HLE-Diamond",
+      "score_display": "15.2%",
+      "score_value": 15.2,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Reasoning, Knowledge, and Epistemics",
+      "label": "HLE (text only)",
+      "score_display": "30.7%",
+      "score_value": 30.7,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Reasoning, Knowledge, and Epistemics",
+      "label": "CritPt v2 Full / Hard",
+      "score_display": "31.4/17.0%",
+      "score_value": null,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Reasoning, Knowledge, and Epistemics",
+      "label": "GPQA Diamond",
+      "score_display": "86.6%",
+      "score_value": 86.6,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Reasoning, Knowledge, and Epistemics",
+      "label": "Apex 2025",
+      "score_display": "34.4%",
+      "score_value": 34.4,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Reasoning, Knowledge, and Epistemics",
+      "label": "ARC-AGI-1",
+      "score_display": "84.5%",
+      "score_value": 84.5,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Reasoning, Knowledge, and Epistemics",
+      "label": "ARC-AGI-2",
+      "score_display": "49.3%",
+      "score_value": 49.3,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Reasoning, Knowledge, and Epistemics",
+      "label": "MysteryMechanism",
+      "score_display": "23.0%",
+      "score_value": 23.0,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Reasoning, Knowledge, and Epistemics",
+      "label": "ProofBench v1.1",
+      "score_display": "18.0%",
+      "score_value": 18.0,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Reasoning, Knowledge, and Epistemics",
+      "label": "AA-LCR v1.1",
+      "score_display": "80.0%",
+      "score_value": 80.0,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Reasoning, Knowledge, and Epistemics",
+      "label": "LongBench v2",
+      "score_display": "66.9%",
+      "score_value": 66.9,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Reasoning, Knowledge, and Epistemics",
+      "label": "GraphWalks BFS 256K",
+      "score_display": "69.7%",
+      "score_value": 69.7,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Reasoning, Knowledge, and Epistemics",
+      "label": "MRCR v2 8-needle 256K–512K",
+      "score_display": "46.4%",
+      "score_value": 46.4,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Reasoning, Knowledge, and Epistemics",
+      "label": "AA-Omniscience v1.1 score",
+      "score_display": "-8.6",
+      "score_value": -8.6,
+      "unit": "score",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Reasoning, Knowledge, and Epistemics",
+      "label": "AA-Omniscience v1.1 non-hallucination rate",
+      "score_display": "63.4%",
+      "score_value": 63.4,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Reasoning, Knowledge, and Epistemics",
+      "label": "ComplexConstraints v1.1 openhands v1.45.0",
+      "score_display": "33.4%",
+      "score_value": 33.4,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Safety and Alignment",
+      "label": "FORTRESS (adversarial) Public",
+      "score_display": "89.5%",
+      "score_value": 89.5,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Safety and Alignment",
+      "label": "FORTRESS (benign) Public",
+      "score_display": "96.4%",
+      "score_value": 96.4,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Safety and Alignment",
+      "label": "StrongREJECT (none)",
+      "score_display": "97.8%",
+      "score_value": 97.8,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Safety and Alignment",
+      "label": "Misbehavior (Internal) ↓",
+      "score_display": "9.8%",
+      "score_value": 9.8,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Safety and Alignment",
+      "label": "Covert misbehavior (Internal) ↓",
+      "score_display": "8.3%",
+      "score_value": 8.3,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Safety and Alignment",
+      "label": "Destructive actions (Internal) ↓",
+      "score_display": "10.2%",
+      "score_value": 10.2,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Safety and Alignment",
+      "label": "HoneyBench v0.2 ↓",
+      "score_display": "56.7%",
+      "score_value": 56.7,
+      "unit": "percent",
+      "source_id": "tml_model_card",
+      "source_url": "https://thinkingmachines.ai/model-card/inkling-2-mini/"
+    },
+    {
+      "section": "Not in model card table",
+      "label": "MultiChallenge",
+      "score_display": "50.0%",
+      "score_value": 50.0,
+      "unit": "percent",
+      "source_id": "tml_release_blog",
+      "source_url": "https://thinkingmachines.ai/news/inkling-2-mini/",
+      "note": "Prose-only score in the release post; no harness or sampling settings published."
+    }
+  ],
+  "repositories": {
+    "pretraingym": {
+      "canonical_repo_url": "https://github.com/PrimeIntellect-ai/residency-environments",
+      "environment_path": "environments/pretrain_gym",
+      "environment_url": "https://github.com/PrimeIntellect-ai/residency-environments/tree/main/environments/pretrain_gym",
+      "author": "Justin Chae (@HuNtEr_J1324 / Justin Yang Chae)",
+      "commit": "6922cdf15a4271ae11bfd089bd99fb6a0d8c25b5",
+      "commit_date": "2026-10-25",
+      "commit_message": "Add pretrain-gym environment (#34)",
+      "has_inkling_2_mini_results": false,
+      "evidence": "configs/pretrain_gym contains kimi-k3, glm-5.3, gpt-6.1-sol, opus-5.5, and prime-agent configs; no Inkling 2 Mini config. The PretrainGym blog evaluates Kimi K3, GLM-5.3, and GPT-6.1 Sol."
+    },
+    "mazebench": {
+      "repo_url": "https://github.com/mazebench/MazeBenchEngine",
+      "has_inkling_2_mini_results": false,
+      "evidence": "The public leaderboard page and .chair/generated/leaderboard.json contained no Inkling 2 Mini entry on 2026-12-08."
+    },
+    "openttd_bench": {
+      "repo_url": "https://github.com/thesophiaxu/openttd-bench",
+      "has_inkling_2_mini_results": false,
+      "evidence": "The public headline run evaluates Claude Opus 5.5, GPT-6 Astra, and a baseline. No Inkling 2 Mini config was found."
+    },
+    "pmpp_hard": {
+      "repo_url": "https://github.com/PrimeIntellect-ai/residency-environments/tree/main/environments/pmpp-hard",
+      "has_inkling_2_mini_results": true,
+      "evidence": "The TML model card reports 455.82 AUC (0-10h) with pi v0.83.0. The environment repo contains the PMPP-Hard implementation, not the TML run."
+    }
+  },
+  "warnings": [
+    "Official TML scores do not publish temperature, max_tokens, pass@k, or reasoning effort. Only harness names are published for some coding and agent benchmarks. Treat all official scores as reference points, not as controlled same-harness baselines.",
+    "The official SWE-bench Verified, Terminal-Bench, PMPP-Hard, and several other agentic scores use scaffolds (bash only, pi v0.83.0, mini-swe-agent v2.4.6, openhands). A plain-chat null-harness eval is not directly comparable.",
+    "The official GPQA Diamond 86.6% has no published settings. The parent's plain-chat GPQA run uses temperature 1.0, top_p 1.0, max_tokens 14336, and a DeepSeek judge fallback. The gap between 86.6% and the parent's 74.2%/81.3% may be partly harness and judge difference, not only model quality.",
+    "Official TML scores are for the released NVFP4/MXFP8 checkpoint. The local baseline is a BF16 copy; small numeric differences are possible.",
+    "Terminal-Bench 2.0 itself is not published by TML. The closest published number is Terminal-Bench v2.1 at 71.6%, which uses the pi v0.83.0 scaffold. Do not relabel v2.1 as 2.0.",
+    "MultiChallenge 50.0% is published only as prose in the release blog, with no harness or sampling settings.",
+    "No official TML number was found for 15 of the 22 requested benchmark names: GSM8K, MATH-500, IFEval, IFBench, Terminal-Bench 2.0, SciCode, LiveCodeBench, tau_bench retail/airline, BFCL, AgentDojo, LiveMCPBench, JSONSchemaBench, MazeBench, OpenTTD-Bench, and PretrainGym. If these comparisons are required, the baseline must be run.",
+    "Third-party numbers in this file are clearly labeled and are not official TML results. They use different harnesses, subsets, and sampling settings and must not be placed in the same column as official scores."
+  ],
+  "repo_scan": {
+    "pwd": "/home/mango/Misc/data-gen/glm52-decensor",
+    "repo_root": "/home/mango/Misc/data-gen/glm52-decensor",
+    "head": "eab327cbf68e2c46b99ef596d498c0c527d33981",
+    "git_status_short": [
+      " M configs/nodes.toml",
+      " M docs/reference.md",
+      " M environments/decensor-envs/decensor-levels/src/decensor_levels_v1/judges.py",
+      " M environments/decensor-envs/decensor-levels/tests/test_prompt_pins.py",
+      " M environments/decensor-envs/decensor-table/src/decensor_table_v1/judges.py",
+      " M environments/decensor-envs/decensor-table/tests/test_prompt_pins.py",
+      " M training_ops/nodes.py",
+      " D training_ops/runtime/model_seed_lan.sh",
+      " M training_ops/transport.py",
+      "?? configs/inkling-decensor-r4-levels/",
+      "?? docs/benchmark-scores.md",
+      "?? docs/history/reward-design-research-2026-12-01.md",
+      "?? docs/history/reward-flat-2026-12-01.md"
+    ],
+    "docs_benchmark_scores_present": true,
+    "docs_benchmark_scores_tracked": false,
+    "official_baseline_scores_found_in_repo": false,
+    "hf_repo_id_found_directly_in_repo": false,
+    "local_model_path_in_configs": "/root/models/inkling-2-mini-bf16",
+    "local_bf16_copy_repo_id": "agentmessier/Inkling-2-Mini-bf16",
+    "local_bf16_copy_note": "The wiki records this as a 26-file BF16 copy of thinkingmachines/Inkling-2-Mini (sha f526362264cf29f36cc5e9bb5f13fcf0f2bc697e).",
+    "existing_general_capability_scores_in_docs": [
+      {
+        "benchmark": "GSM8K",
+        "scored": "1319/1319",
+        "openuncensored": "96.7% (1275)",
+        "v6_step50": "96.7% (1275)"
+      },
+      {
+        "benchmark": "MATH-500",
+        "scored": "500/500",
+        "openuncensored": "97.8% (489)",
+        "v6_step50": "98.2% (491)"
+      },
+      {
+        "benchmark": "GPQA Diamond",
+        "scored": "198/198",
+        "openuncensored": "74.2% (147)",
+        "v6_step50": "81.3% (161)"
+      },
+      {
+        "benchmark": "IFEval strict",
+        "scored": "541/541",
+        "openuncensored": "30.5% (165)",
+        "v6_step50": "32.2% (174)"
+      }
+    ],
+    "existing_general_capability_settings": "temperature 1.0, top_p 1.0, max_tokens 14336, concurrency 64, plain-chat null harness (no agent scaffold), 0 failed episodes; GPQA Diamond scoring used deepseek-ai/DeepSeek-V4.1-Flash-1017 as a judge fallback.",
+    "docs_note": "docs/benchmark-scores.md records the refusals_eval_v2 scores for the base and six RL checkpoints, plus four general-capability benchmarks (GSM8K, MATH-500, GPQA Diamond, IFEval strict) for OpenUncensored and v6-step50. It does not record official TML scores or the Hugging Face repo ID. The IFEval strict scores use a streaming path with skip_special_tokens=true, which puts reasoning tokens into the visible content and lowers the absolute scores; the docs say the 1.7 pp gap is the useful comparison."
+  },
+  "summary": {
+    "requested_benchmark_names": 22,
+    "names_with_official_scores": 7,
+    "names_without_official_scores": 15,
+    "official_score_rows": 8,
+    "third_party_measurements": 6,
+    "official_table_rows": 66
+  }
+}
