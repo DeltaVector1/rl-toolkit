@@ -3,8 +3,8 @@
 ## Authority and safety
 
 Repository safety limits in `AGENTS.md` apply. Also exclude every host in
-`guard.blocked` in `configs/nodes.toml`. Never forward `PRIME_BATCH_CACHE`.
-Use one operator for a live test. Do not edit its source during the test.
+`guard.blocked` in `configs/nodes.toml`. Use one operator for a live test.
+Do not edit its source during the test.
 
 Use only the approved run name, settings, and live actions. Stops, restarts,
 repairs, and setting changes need the owner's task-specific approval; do not
@@ -36,7 +36,6 @@ cold start. A separate approved resume procedure must agree on the next batch
 and stable policy, reject active cached rollout binaries, and report optimizer
 resets. Preserve useful adapter partials and stable adapters unless corrupt.
 
-Apply the [acceptance gates](../../../../docs/reference.md#acceptance-gates).
 Record the first failure and measured state.
 A permitted isolated rollout replacement is not a run stop.
 Do not hide terminal failures with more retries. After a source fix, review

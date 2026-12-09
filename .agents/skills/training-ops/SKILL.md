@@ -54,13 +54,12 @@ Read `configs/nodes.toml` when selecting a host, path, port, container, or
 mount. It is the only host inventory. `[host.NAME]` records host settings;
 `[run.NAME]` maps the run roles; `[guard].blocked` excludes hosts.
 Do not guess missing configuration or hard-code hosts or replica counts.
-Read the selected run configuration and
-[acceptance gates](../../../docs/reference.md#acceptance-gates) before a live
-training test or start. Search the relevant entry point and its imports
+Read the selected run configuration before a live training test or start.
+Search the relevant entry point and its imports
 when source inspection is needed; a status check does not need a source audit.
 
 Put runtime scripts under `training_ops/runtime/`. `native_run.py` launches
 native runs under a lock. The legacy `china/` and `h200/` scripts were removed;
-`archive/prime-rl-legacy-20261103` retains their source for reference.
+`github/archive/prime-rl-legacy-20261103` retains their source for reference.
 A repository edit does not prove that a running process loaded it. Verify
 the loaded revision and mounted source in a separate approved live check.

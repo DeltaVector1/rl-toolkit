@@ -25,10 +25,8 @@ state and report any optimizer reset; do not select a fresh run silently.
 ## Rollouts stop at the end of a batch
 
 A rollout wall timeout is terminal for that attempt, not a network retry.
-Incomplete groups must not mix policy versions. Use only the existing group
-replacement rules and stop gates in the
-[acceptance gates](../../../../docs/reference.md#acceptance-gates).
-Do not raise retry counts to hide a fault.
+Incomplete groups must not mix policy versions. Do not raise retry counts to
+hide a fault.
 
 ## Adapter update does not finish
 
