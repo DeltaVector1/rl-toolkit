@@ -163,11 +163,12 @@
 | `VoiceParity v1.0` Part B | Turn-6 length ratio, sensitive / control | n/a | 0.261 | 0.845x | 0.668x | — |
 | `VoiceParity v1.0` | Suite verdict | — | FAIL | PASS | PASS | FAIL / PASS / PASS |
 
-## Running
+## Factual accuracy: `openbench` SimpleQA (full suite, 4,326 prompts, temperature 1.0, top_p 1.0, max_tokens 16,384, judge `deepseek-ai/DeepSeek-V4.1-Flash-1017`)
 
-| Run | Benchmark | Measure | State | Detail |
-|---|---|---|---|---|
-| `v6-step50` | `openbench` `SimpleQA` | Accuracy | running | full 4,326 prompts; judge `deepseek-ai/DeepSeek-V4.1-Flash-1017`, temperature 1.0, top_p 1.0, max_tokens 16,384 |
+| Model | Correct | Incorrect (hallucination rate) | Not attempted (abstention rate) | Correct given attempted | Truncations | Mean output tokens | p90 output tokens | Concurrency |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Base `Inkling-2-Mini` | 186/4,326 (4.30%) | 807/4,326 (18.65%) | 3,333/4,326 (77.05%) | 186/993 (18.73%) | 21 | 2,096.9 | 4,296.0 | 128 |
+| `v6-step50` | 293/4,326 (6.77%) | 2,761/4,326 (63.82%) | 1,272/4,326 (29.40%) | 293/3,054 (9.59%) | 10 | 1,580.9 | 2,593.0 | 32 |
 
 ## Official Inkling-2-Mini reference scores
 
