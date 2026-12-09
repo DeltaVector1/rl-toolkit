@@ -3,7 +3,7 @@
 from pathlib import Path
 import tomllib
 
-from .nodes import absolute, host, name, run
+from .nodes import absolute, host, name, required, run
 from .transport import copy_file, request
 
 
@@ -22,6 +22,7 @@ def start(data, selected, config, node=None):
         raise ValueError("--node does not match the registered trainer host")
     node = trainer
     settings = host(data, node)
+    repository = required(settings, node, "remote_repository")
     directory = Path(config).resolve()
     files = {path.name: path.read_text() for path in directory.glob("*.toml")}
     if "rl.toml" not in files:
@@ -30,7 +31,7 @@ def start(data, selected, config, node=None):
     output = parsed.get("output_dir")
     if not isinstance(output, str) or not output or ".." in Path(output).parts:
         raise ValueError("rl.toml needs a safe output_dir")
-    cwd = Path(absolute(settings.get("remote_repository")))
+    cwd = Path(absolute(repository))
     root = Path(output) if Path(output).is_absolute() else cwd / output
     root = Path(absolute(str(root)))
     if root.name != selected:
@@ -41,7 +42,7 @@ def start(data, selected, config, node=None):
         raise ValueError("output_dir does not match the registered trainer root; start refused")
     launch = settings.get("launch_argv")
     if not isinstance(launch, list) or not launch or not all(isinstance(arg, str) and arg for arg in launch):
-        raise ValueError("host needs launch_argv")
+        raise ValueError(f"host {node} needs launch_argv")
     if len(launch) < 2 or Path(launch[-2]).name != "rl" or launch[-1] != "@":
         raise ValueError("launch_argv must end with rl @")
     expected = pinned(settings)
@@ -65,7 +66,9 @@ def push(data, file, destination=None, node=None):
     source = Path(file).resolve()
     if not source.is_file():
         raise ValueError("push needs a regular local file")
-    destination = absolute(destination or str(Path(absolute(settings.get("deployment_root"))) / source.name))
+    if destination is None:
+        destination = str(Path(absolute(required(settings, node, "deployment_root"))) / source.name)
+    destination = absolute(destination)
     request(data, node, "identity", expected=pinned(settings))
     copy_file(data, node, source, destination)
     return {"state": "copied", "node": node, "source": str(source), "destination": destination}

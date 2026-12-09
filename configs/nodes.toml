@@ -1,62 +1,87 @@
-[guard]
-blocked = ["n79"]
+["guard"]
+"blocked" = ["n79"]
 
-[selection]
-active_node = "nanbeige_b300_replacement"
-active_run = "nanbeige-decensor-r4-table"
+["selection"]
+"active_node" = "training-server"
+"active_run" = "inkling-2-mini-decensor-rl-16k-levels-v6"
 
-[host.nanbeige_b300_replacement]
-ssh_host = "18.60.229.89"
-ssh_port = 20299
-ssh_user = "root"
-ssh_identity_file = "/home/mango/.ssh/id_ed25519"
-python = "/usr/bin/python3"
-storage_root = "/root/nanbeige-rl"
-remote_repository = "/root/nanbeige-rl/prime-rl"
-runs_dir = "/root/nanbeige-rl/prime-rl/outputs/nanbeige-decensor"
-model_cache = "/workspace/hf/hub"
-model = "Nanbeige/Nanbeige4.3-33B"
-model_revision = "df919e1e2cf077a22204c78b6c826bf3db18bc08"
-model_path = "/workspace/hf/hub/models--Nanbeige--Nanbeige4.3-33B/snapshots/df919e1e2cf077a22204c78b6c826bf3db18bc08"
-trainer_gpus = [4, 5, 6, 7]
-policy_gpus = [0, 1, 2, 3]
-judge_gpus = []
-policy_health_urls = ["http://127.0.0.1:8000/health"]
-judge_health_urls = ["http://103.175.197.21:30005/health"]
-provider = "lium"
-pod_id = "46359b08-99af-48c8-bd22-bcb135e935f4"
-offer_id = "41cdd15b-fa2f-4110-843e-cbfd2738f659"
-hourly_cost_usd = 60
-launch_kind = "native_rl"
-deployment_root = "/root/nanbeige-rl/deployment"
-launch_argv = ["/usr/local/bin/uv", "run", "--no-sync", "rl", "@"]
+["host"]
 
-[host.nanbeige_judge]
-ssh_host = "103.175.197.21"
-ssh_port = 30300
-ssh_user = "root"
-ssh_identity_file = "/home/mango/.ssh/h200_rollout_ed25519"
-python = "/usr/bin/python3"
-runs_dir = "/root/glm52-rl/runs"
+["host"."training-server"]
+"ssh_host" = "8.28.35.208"
+"ssh_port" = 40499
+"ssh_user" = "root"
+"ssh_identity_file" = "/home/mango/.ssh/id_ed25519"
+"ssh_host_key_alias" = "lium-pod-e25e9241-a73b-4872-b280-029bae40434d"
+"python" = "/usr/bin/python3"
+"runs_dir" = "/root/runs"
+"remote_repository" = "/root/prime-rl"
+"deployment_root" = "/root/glm52-decensor"
+"launch_argv" = ["/root/prime-rl/.venv/bin/rl", "@"]
+"provider" = "lium"
+"pod_id" = "e25e9241-a73b-4872-b280-029bae40434d"
+"policy_gpus" = [0, 1, 2, 3]
+"trainer_gpus" = [4, 5, 6, 7]
+"judge_gpus" = []
+"policy_health_urls" = ["http://127.0.0.1:8000/health"]
+"machine_id" = "79f4bea68ebb42b9ae67ee7ffaaec440"
+"boot_id" = "83c9c519-3ba4-4579-8161-10dab516c9f2"
 
-[judges.nanbeige]
-host = "103.175.197.21"
-ssh_node = "nanbeige_judge"
-api_url = "http://103.175.197.21:30005/v1"
-model = "RedHatAI/gemma-4-26B-A4B-it-FP8-dynamic"
+["host"."winnow-judge"]
+"api_url" = "http://103.175.197.21:30000/v1"
+"model" = "Winnow-12B"
+"ssh_host" = "103.175.197.21"
+"ssh_port" = 30299
+"ssh_user" = "root"
+"ssh_identity_file" = "/home/mango/.ssh/h200_rollout_ed25519"
+"ssh_host_key_alias" = "lium-pod-30ca48fd-fec1-4ce7-b0c0-f186e04a784b"
+"python" = "/usr/bin/python3"
+"runs_dir" = "/root/runs"
+"provider" = "lium"
+"pod_id" = "30ca48fd-fec1-4ce7-b0c0-f186e04a784b"
+"judge_health_urls" = ["http://103.175.197.21:30000/health", "http://103.175.197.21:30001/health", "http://103.175.197.21:30002/health", "http://103.175.197.21:30003/health"]
 
-[run.nanbeige-decensor-r4-table.trainer]
-host = "nanbeige_b300_replacement"
-root = "/root/nanbeige-rl/prime-rl/outputs/nanbeige-decensor-r4-table"
+["host"."rtx-6000-inference-pod"]
+"ssh_host" = "178.105.229.97"
+"ssh_port" = 37284
+"ssh_user" = "root"
+"ssh_identity_file" = "/home/mango/.ssh/id_ed25519"
+"ssh_host_key_alias" = "lium-pod-586169aa-60f3-4565-86ce-4bde799cb377"
+"python" = "/usr/bin/python3"
+"runs_dir" = "/root/runs"
+"provider" = "lium"
+"pod_id" = "586169aa-60f3-4565-86ce-4bde799cb377"
+"api_url" = "http://178.105.229.97:37187/v1"
 
-[run.nanbeige-decensor-r4-table.policy]
-host = "nanbeige_b300_replacement"
-root = "/root/nanbeige-rl/prime-rl/outputs/nanbeige-decensor-r4-table"
-api_url = "http://127.0.0.1:8000/v1"
-model = "Nanbeige/Nanbeige4.3-33B"
+["host"."inference-pod"]
+"ssh_host" = "38.255.28.19"
+"ssh_port" = 20100
+"ssh_user" = "root"
+"ssh_identity_file" = "/home/mango/.ssh/h200_rollout_ed25519"
+"ssh_host_key_alias" = "lium-pod-fdfade95-d202-4ada-bc49-9d038ca390fd"
+"python" = "/usr/bin/python3"
+"runs_dir" = "/root/runs"
+"provider" = "lium"
+"pod_id" = "fdfade95-d202-4ada-bc49-9d038ca390fd"
+"api_url" = "http://38.255.28.19:20001/v1"
+"model" = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
 
-[run.nanbeige-decensor-r4-table.judge]
-host = "nanbeige_judge"
-root = "/root/glm52-rl/runs"
-api_url = "http://103.175.197.21:30005/v1"
-model = "RedHatAI/gemma-4-26B-A4B-it-FP8-dynamic"
+["run"]
+
+["run"."inkling-2-mini-decensor-rl-16k-levels-v6"]
+
+["run"."inkling-2-mini-decensor-rl-16k-levels-v6"."trainer"]
+"host" = "training-server"
+"root" = "/root/runs/inkling-2-mini-decensor-rl-16k-levels-v6"
+
+["run"."inkling-2-mini-decensor-rl-16k-levels-v6"."policy"]
+"host" = "training-server"
+"root" = "/root/runs/inkling-2-mini-decensor-rl-16k-levels-v6"
+"api_url" = "http://127.0.0.1:8000/v1"
+"model" = "/root/models/inkling-2-mini-decensor-rl-16k-levels-v5-step50-bf16"
+
+["run"."inkling-2-mini-decensor-rl-16k-levels-v6"."judge"]
+"host" = "inference-pod"
+"root" = "/root/runs"
+"api_url" = "http://38.255.28.19:20001/v1"
+"model" = "deepseek-ai/DeepSeek-V4.1-Flash-1017"

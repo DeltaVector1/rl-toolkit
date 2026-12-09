@@ -36,6 +36,8 @@ def connection(data, selected, copy=False):
     settings = host(data, selected)
     options = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "IdentitiesOnly=yes",
                "-i", settings["ssh_identity_file"], "-P" if copy else "-p", str(settings["ssh_port"])]
+    if settings.get("ssh_host_key_alias"):
+        options += ["-o", "HostKeyAlias=" + settings["ssh_host_key_alias"]]
     address = settings["ssh_host"]
     if copy and ":" in address:
         address = "[" + address + "]"

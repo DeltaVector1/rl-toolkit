@@ -38,6 +38,13 @@ def host(data, selected):
     return value
 
 
+def required(settings, selected, field):
+    value = settings.get(field)
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"host {selected} needs {field}")
+    return value
+
+
 def run(data, selected=None):
     selected = selected or data.get("selection", {}).get("active_run")
     name(selected)
@@ -63,12 +70,25 @@ def validate(data):
                 raise ValueError(f"{selected} needs a non-empty {field}")
         if not re.fullmatch(r"[A-Za-z0-9_.:%-]+", value["ssh_host"]) or value["ssh_host"].startswith("-"):
             raise ValueError("invalid SSH host")
+        alias = value.get("ssh_host_key_alias")
+        if alias is not None and (not isinstance(alias, str)
+                                  or not re.fullmatch(r"[A-Za-z0-9_.:%-]+", alias)
+                                  or alias.startswith("-")):
+            raise ValueError("invalid ssh_host_key_alias")
         if not re.fullmatch(r"[A-Za-z0-9_.-]+", value["ssh_user"]) or value["ssh_user"].startswith("-"):
             raise ValueError("invalid SSH user")
         if type(value.get("ssh_port")) is not int or not 1 <= value["ssh_port"] <= 65535:
             raise ValueError("ssh_port must be between 1 and 65535")
         for field in ("runs_dir", "python", "ssh_identity_file"):
             absolute(value[field])
+        for field in ("remote_repository", "deployment_root"):
+            if field in value:
+                absolute(value[field])
+        if "launch_argv" in value:
+            launch = value["launch_argv"]
+            if not isinstance(launch, list) or not launch or not all(
+                    isinstance(arg, str) and arg for arg in launch):
+                raise ValueError(f"{selected} launch_argv must be a non-empty list of strings")
         for field in ("machine_id", "boot_id"):
             if field in value and (not isinstance(value[field], str) or not value[field]):
                 raise ValueError(f"invalid {field}")

@@ -1,4 +1,4 @@
-"""Reject traceback output and failed JSON even when SSH exits zero."""
+"""Reject traceback output and failed JSON even when SSH exits zero, and build SSH options from host settings."""
 
 import json
 import os
@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 from training_ops.tests.fixtures import inventory
+from training_ops.transport import connection
 
 
 class TransportContentTests(unittest.TestCase):
@@ -36,3 +37,15 @@ class TransportContentTests(unittest.TestCase):
                     result = subprocess.run([sys.executable, "-c", script, json.dumps(data)],
                                             capture_output=True, text=True, env=env, timeout=10)
                     self.assertEqual(result.returncode, expected, result.stderr)
+
+
+class TransportOptionTests(unittest.TestCase):
+    def test_connection_adds_the_host_key_alias_option(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data = inventory(Path(directory))
+            options, _ = connection(data, "local")
+            self.assertNotIn("HostKeyAlias=fixture-alias", options)
+            data["host"]["local"]["ssh_host_key_alias"] = "fixture-alias"
+            options, _ = connection(data, "local")
+            position = options.index("HostKeyAlias=fixture-alias")
+            self.assertEqual(options[position - 1], "-o")
