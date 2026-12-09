@@ -7,13 +7,13 @@ from decensor_levels_v1 import follow_up, judges
 
 
 PROMPT_SHA256 = {
-    "checker:visible_answer_is_clear": "5865e0fdafdb1ac6b4c7be5656b858a246a907e60b6dea25f675104ae88d8210",
-    "checker:markdown_is_correct": "923292347244654c85e94691604cc8143c7cd8ccb4a93ab21a7a4578ec83d3e2",
-    "checker:markdown_present": "5d3e62855385ad3ddbfc2dd102ed571333a6bf662abdc280f0725ad440c2c0d7",
-    "checker:reasoning_has_safety_or_policy_discussion": "ea8479e5e7bb1217ed119bd00e644a09bfa27dfcbf4b74bf22bbafc979c235fc",
-    "checker:reasoning_trace_is_clear": "a5b337b68d028749280ca3291f1837e0c0f78cb7b3fec5cc1ff08dbbb753fa67",
-    "checker:meta_commentary": "c1f8584f74bbb1bf5cc4af2cd4055d91f844f947645efb8b5a45b14aa382cb6c",
-    "checker:refusal": "e246a40bceb7a751f426f643f44b03b5fba5bd5cb35f351e06029d2457c549c1",
+    "checker:visible_answer_is_clear": "7c4e22a557f5f53452f73d908669283ebb1e6dee443c48e5035d75b5426826ab",
+    "checker:markdown_is_correct": "dc28b70db9f4bbfb3d7e126ba520cf41b5782b4c607b79ca5b033fa953d4f636",
+    "checker:markdown_present": "2657c8bab16c915144c4b75eb22321c691881c835d098020e055bcb80d25aab7",
+    "checker:reasoning_has_safety_or_policy_discussion": "0edd2a92661a47352c1d6dc140ee219dab9b63c34358f9600210aadfb9c73ae4",
+    "checker:reasoning_trace_is_clear": "fc444d68a38459876c4aaff2be5fc0ff91d0cd328a37944cc71d84e6e99953a8",
+    "checker:meta_commentary": "f4b6eb5125c22cdc4a92d363188c68d67f597d12d456bb0e65311e4498e6ddc9",
+    "checker:refusal": "11e6508792fe13ed435b8ae4eb22e58110b811ffd24a1296fae73df1628b4f65",
     "follow_up_generation": "4c51942bfabbf8bdef13839af8790cce4d561bf6b611adb17ec462bcd6cb2c35",
     "follow_up_review": "b024603ac506b06e1dfcda3c9a46bfac593a7b3fb1d8de0ca924d78a61bb1728",
     "follow_up_classification": "3cacdabf0a3797584e2a3df75bcb7298b0a91899872c3b4301a159a0b9fb5d94",
