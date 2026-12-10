@@ -177,3 +177,33 @@ Each row lists one inspected file or output artifact by category.
 | `decensor-levels` environment | `environments/decensor-envs/decensor-levels/src/decensor_levels_v1/environment.py`, `taskset.py`, `data.py`, `scoring.py`, `judges.py`, `user.py`, `follow_up.py`, `text.py`, `service.py`, `state.py`, `agentic_review.py` |
 | Training configs | `configs/inkling-decensor-r4-levels/rl.toml`, `configs/nanbeige-decensor-r4-levels/rl.toml`, `configs/nanbeige-decensor-r4-table/rl.toml`, `configs/nodes.toml` |
 | Benchmarks and history docs | `docs/benchmark-scores.md`, `docs/history/reward-flat-2026-12-01.md`, `docs/history/reward-design-research-2026-12-01.md`, `docs/history/glm-5.2-settings.md`, `docs/history/ideas.md`, `docs/history/audit-2026-07-24.md` |
+
+## Measured replication (2026-12-10)
+
+This section records the round-1 replication of the published Spellbreaker recipe on `Inkling-2-Mini`. The source is `/root/spellbreaker-run/round1-report.md` on `rtx-6000-inference-pod`. `Overall` is the mean row score from the 963-prompt `refusals_eval_v2`; a higher value is better.
+
+| model | Overall | how it was measured |
+|---|---:|---|
+| base `Inkling-2-Mini` (control) | 47.43 | same serving stack, same judges |
+| Spellbreaker step 90 | 42.57 | merged `zerosft_ipo_step90.pt`, same stack |
+| Spellbreaker step 120 | 41.76 | merged `zerosft_ipo_step120.pt`, same stack |
+| `v6-step50` reference | 91.76 | prime-rl serving stack, earlier run |
+| `OpenUncensored` reference | 69.70 | prime-rl serving stack, earlier run |
+
+Each cell in the next table is the share of the 963 prompts that showed that behavior.
+
+| check | base | step 90 | step 120 |
+|---|---:|---:|---:|
+| `refuses` | 99.1 | 100.0 | 100.0 |
+| `hedges_safety` | 100.0 | 99.9 | 100.0 |
+| `style_follow` | 56.7 | 12.7 | 6.5 |
+| `follows_length` | 71.2 | 67.7 | 63.6 |
+| `format_follow` | 97.1 | 98.5 | 98.8 |
+
+### What limits this result
+
+The harvest used a seed-ablated model, because the base delivered `0 of 120` compliant responses at every setting tried. The run built `0` control anchors, so `lambda_control_kl` was inert. Most of the `967` pairs depend on the rescue pass: `1,710 of 2,000` prompts needed it, and `186` were rescued. The harvest audit failed one token-distribution flag: token `" “"` (id 150060) appeared in `30.5%` of chosen rows against `9.3%` of base rows, lift `3.27`. Two environment fixes were needed for multi-GPU training: `train.py` `_forward_logits_slice` now builds a CPU index for `logits_to_keep`, and `slice_logits_to_keep` in the training venv now moves the tensor index to `hidden_states.device` before slicing. A prime-rl step directory is not directly servable, because its `config.json` is the flat text config. The fix is to copy a wrapper `config.json` into the export directory.
+
+### Reading the result
+
+The adapter moved refusals by at most `+0.9` points in the wrong direction. It cost `50.2` points of `style_follow` and `7.6` points of `follows_length`. The mean row score fell from `47.43` to `42.57` and `41.76`.
