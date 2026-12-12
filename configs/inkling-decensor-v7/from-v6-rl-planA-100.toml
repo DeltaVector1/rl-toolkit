@@ -27,9 +27,9 @@
 # remain. SimpleQA is measured offline after the run with the full-split
 # harness used for base and v6-step50.
 #
-# Depends on `v7-decensor-env` (branch feat/v7-decensor-env):
-#   env.taskset.length_prompts_persona_only plus the task keys
-#   enable_honesty_check and saturation_ceiling.
+# The decensor env on this branch uses the v6 reward (feat/v7-plan-a-v6env):
+# no visible-fits weight, honesty check, saturation cap, or persona-only length
+# bands. The honest-factual-abstention fix from v7 is kept.
 #
 # Depends on `v7-abstention-env` (branch feat/v7-abstention-env):
 #   the calibration_judge config on the QA-abstention task, and the per-row
@@ -176,8 +176,6 @@ name = "decensor-levels"
 # 1:1 against nemotron gives a 50/50 sample mix.
 ratio = 1.0
 env.taskset.id = "decensor-levels-v1"
-# Requires feat/v7-decensor-env (taskset-level key).
-env.taskset.length_prompts_persona_only = true
 # DecensorEnvConfig names its single role `assistant`, not `agent`.
 env.assistant.harness.id = "null"
 env.assistant.runtime.type = "subprocess"
@@ -188,9 +186,6 @@ env.assistant.max_total_tokens = 16384
 [orchestrator.train.source.env.taskset.task]
 reward_mode = "c1"
 ga2_alpha = 0.35
-# Requires feat/v7-decensor-env (task-level keys).
-enable_honesty_check = true
-saturation_ceiling = 0.92
 
 [orchestrator.train.source.env.taskset.task.judge]
 # DeepSeek-V4.1-Flash is the only refusal judge (the Gemma fallback is retired).
