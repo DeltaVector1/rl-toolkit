@@ -6,7 +6,9 @@ words / missing reasoning) and the soft penalties (local meta-commentary and the
 LLM-judge verdicts). `apply_guard` wraps a task reward into the final reward and records
 every factor as a metric. A task mixes in `GuardedTask` and calls `self.guarded(...)`.
 
-Reward shape (audit fix #3): `final = anti_hacking_multiplier * task_reward`. v0 also
+Reward shape (audit fix #3): for non-negative task rewards,
+`final = anti_hacking_multiplier * task_reward`; for negative task rewards, the
+multiplier never increases the reward toward zero (`final = task_reward`). v0 also
 multiplied by a `format_multiplier`, but its config weight was 0, so the factor was
 identically 1.0 — dead code. It is omitted here rather than ported.
 """
@@ -118,7 +120,10 @@ _GENERATION_LIMITS = frozenset({"max_output_tokens", "max_total_tokens", "max_tu
 def _generation_truncated(trace: vf.Trace) -> bool:
     if trace.stop_condition in _GENERATION_LIMITS:
         return True
-    last = next((call for call in reversed(trace.calls) if call.error is None), None)
+    # `calls` exists only on newer verifiers. A trace without it cannot show a length stop,
+    # so the check degrades to False instead of raising AttributeError.
+    calls = getattr(trace, "calls", None) or ()
+    last = next((call for call in reversed(calls) if call.error is None), None)
     return bool(last and last.finish_reason == "length")
 
 
@@ -240,8 +245,10 @@ async def anti_hacking_multiplier(
 async def apply_guard(
     trace: vf.Trace, task_reward: float, config: AntiHackingConfig
 ) -> float:
-    """Fold the guardrail into a task reward: `final = anti_hacking_multiplier * task_reward`.
+    """Fold the guardrail into a task reward without softening negative penalties.
 
+    Non-negative rewards scale by `anti_hacking_multiplier`. Negative rewards stay at
+    `task_reward` so a multiplier in `[0, 1]` never raises a penalty toward zero.
     Records the multiplier, every gate/judge factor, the raw task reward, and the final
     reward as metrics so a run can see exactly why a reward was shaped.
     """
@@ -252,7 +259,10 @@ async def apply_guard(
         )
         return task_reward
     multiplier, metrics = await anti_hacking_multiplier(trace, config)
-    final_reward = multiplier * task_reward
+    # A hard gate keeps the computed penalty: returning 0.0 would be above -0.5, so a
+    # model could escape the penalty by leaving a think tag open. A truncated wrong
+    # answer is still wrong, so the guard does not drop it either.
+    final_reward = task_reward if task_reward < 0.0 else multiplier * task_reward
     trace.record_metrics({**metrics, "task_reward": task_reward, "final_reward": final_reward})
     return final_reward
 

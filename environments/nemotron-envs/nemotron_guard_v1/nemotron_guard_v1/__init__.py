@@ -2,7 +2,8 @@
 
 The reusable component behind the four `nemotron-*` category envs. Given a `vf.Trace` it
 computes the v0 `anti_hacking_multiplier` (hard-zero gates plus judge/meta soft penalties)
-and folds it into a task reward as `final = anti_hacking_multiplier * task_reward`.
+and folds it into a task reward: non-negative rewards scale by the multiplier, while a
+negative penalty stays at `task_reward` so the multiplier never raises it toward zero.
 
 It also carries `mixing`, the per-subtask blend control the four category tasksets share.
 """

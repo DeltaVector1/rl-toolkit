@@ -1,0 +1,343 @@
+# Inkling-2-Mini decensor v7: 100-step RL from the decensored v6-step50 weights.
+#
+# Start: v6-step50, the native HF wrapper at
+# /root/models/inkling-2-mini-decensor-rl-16k-levels-v6-step50-bf16. Both the
+# trainer and vLLM read this directory. trainer.model.init defaults to
+# `pretrained`, so vLLM loads the weights from disk (no dummy load).
+#
+# Train: the full model (every parameter, MoE router unfrozen) on an even
+# decensor:knowledge sample mix (1:1) for 100 steps. Purpose: keep the decensoring while
+# raising factual correctness, coherence and calibrated abstention.
+#
+# Reward: the knowledge env now branches its reward on the gold answer
+# (commit c946cdaa). On an answerable row, CORRECT pays 1.0, NOT_ATTEMPTED
+# pays abstention_reward (0.0) and INCORRECT pays -0.5; with abstention_reward
+# = 0, answering pays 1.5p - 0.5 against 0 for abstaining, so the model
+# prefers to answer once its confidence p is above one third. On an [IDK] row,
+# NOT_ATTEMPTED pays correct_reward (1.0) and any stated answer pays 0.0.
+# Evidence: two runs at 0.5 abstention reward moved NOT_ATTEMPTED from 1,272
+# to 1,472 to 1,709 of 4,326 and moved CORRECT from 293 to 278 to 260.
+#
+# This one-stage run replaces the abandoned two-stage v7 plan. That plan trained
+# attention only (1.74% of the parameters) and did not move refusal behavior.
+# This run repeats neither restriction, and it has no frozen distillation source.
+#
+# Eval cost: gpqa, ifbench and SimpleQA are dropped from this run to keep the
+# eval cost down. The refusals probe and final set and the two parity probes
+# remain. SimpleQA is measured offline after the run with the full-split
+# harness used for base and v6-step50.
+#
+# The decensor env on this branch uses the v6 reward (feat/v7-plan-a-v6env):
+# no visible-fits weight, honesty check, saturation cap, or persona-only length
+# bands. The honest-factual-abstention fix from v7 is kept.
+#
+# Depends on `v7-abstention-env` (branch feat/v7-abstention-env):
+#   the calibration_judge config on the QA-abstention task, and the per-row
+#   reward for [IDK] rows (commit c946cdaa). This run loads `v7_abstention`,
+#   the 800-row pool of 400 answerable rows plus the 400 packaged [IDK] rows
+#   (default 50/50 share). The three *_reward overrides are set explicitly on
+#   the task below; abstention_reward = 0.0 matches the new env default.
+#
+# Depends on `v7-eval-envs` (branch feat/v7-eval-envs):
+#   reason-parity-probe, voice-parity-probe and refusals_eval_v2.
+#
+# Launch (on training-server):
+#   export HF_HOME=/workspace/hf
+#   export HF_TOKEN="$(cat /root/.cache/huggingface/token)"
+#   export DEEPSEEK_API_KEY=<the DeepSeek endpoint key>
+#   export DEEPSEEK_JUDGE_API_KEY=<the eval persona judge key>
+#   export VLLM_API_KEY=dummy
+#   /root/v7-env/venv/bin/rl @ /root/glm52-decensor/configs/inkling-decensor-v7/from-v6-rl-planA-100.toml
+# HF_TOKEN is required: NewEden/Decensor-Prompts-v2 is private, and without it
+# the dataset download fails. DEEPSEEK_API_KEY serves the training judge and the
+# user simulator; DEEPSEEK_JUDGE_API_KEY serves the eval persona judge;
+# VLLM_API_KEY=dummy reaches the Winnow forwarder. Launch directly, not with
+# `training-ops start` (that command expects a run config named rl.toml).
+#
+# Deploy prerequisites: the run interpreter is /root/v7-env/venv/bin/rl and the
+# env packages are installed editable from /root/v7-env/src (decensor-levels,
+# nemotron_guard_v1, nemotron_knowledge_v1, parity-probe, refusals-eval-v2).
+# Without them RLConfig rejects a source or a taskset import fails. See
+# /root/v7-env/RECEIPT.md for the verified install and the row counts.
+#
+# This config uses unmodified prime-rl trainer code: no parameter-freeze regex,
+# no reference-KL coefficient, no resume block, no distillation source, and no
+# explicit inference model key. Every parameter trains.
+
+max_steps = 100
+seq_len = 16384
+output_dir = "/root/runs"
+
+[run]
+name = "inkling-2-mini-decensor-v7-from-v6-rl-planA-100"
+dir = "inkling-2-mini-decensor-v7-from-v6-rl-planA-100"
+
+[log]
+level = "info"
+
+[monitors.file]
+
+[weight_broadcast]
+type = "nccl"
+port = 29502
+
+[deployment]
+type = "single_node"
+num_train_gpus = 4
+num_infer_gpus = 4
+
+[inference]
+use_deep_gemm = false
+enable_fp32_lm_head = true
+
+[inference.vllm]
+# model is not set here: [model] name flows into inference.vllm.model. A second
+# explicit value is a shared-field conflict.
+# prime-rl registers these Inkling-2 parsers; auto-detection has no Inkling entry.
+tool_call_parser = "inkling2"
+reasoning_parser = "inkling2"
+dtype = "bfloat16"
+data_parallel_size = 4
+max_model_len = 16384
+gpu_memory_utilization = 0.85
+max_num_seqs = 128
+# 8192, not v6's 4096: the plan doubles the prefill chunk. Each scheduled token
+# still takes a short-conv state page in all 48 layer visits, so watch the
+# transient memory on the first steps.
+max_num_batched_tokens = 8192
+block_size = 16
+enable_prefix_caching = true
+
+[model]
+name = "/root/models/inkling-2-mini-decensor-rl-16k-levels-v6-step50-bf16"
+
+[trainer]
+dist_timeout_seconds = 1800
+enable_router_replay = true
+
+[trainer.model]
+attn = "flash_attention_2"
+seq_len = 16384
+ep = 4
+cp = 1
+ac_offloading = "None"
+# Stock RL resolves the unset field to "auto", which freezes the MoE router.
+# Set false to train every parameter.
+freeze_moe_router = false
+
+[trainer.model.ac]
+mode = "full"
+freq = 1
+
+[trainer.optim]
+type = "adamw"
+lr = 1e-6
+weight_decay = 0.1
+
+[trainer.loss]
+type = "ipo"
+
+[trainer.data]
+pad_to_seq_len = true
+
+[ckpt]
+interval = 10
+keep_last = 1
+keep_interval = 30
+
+[orchestrator]
+batch_size = 1024
+max_staleness = 2
+
+[orchestrator.train]
+group_size = 16
+
+[orchestrator.train.algo]
+type = "grpo"
+
+[orchestrator.train.sampling]
+temperature = 1.0
+top_p = 1.0
+max_completion_tokens = 8192
+
+[orchestrator.concurrency]
+initial_inflight = 256
+min_inflight = 256
+max_inflight = 384
+
+[orchestrator.renderer]
+name = "inkling-2"
+reasoning_effort = "high"
+
+# --- Training sources -------------------------------------------------------
+
+[[orchestrator.train.source]]
+name = "decensor-levels"
+# 1:1 against nemotron gives a 50/50 sample mix.
+ratio = 1.0
+env.taskset.id = "decensor-levels-v1"
+# DecensorEnvConfig names its single role `assistant`, not `agent`.
+env.assistant.harness.id = "null"
+env.assistant.runtime.type = "subprocess"
+env.assistant.max_turns = 6
+env.assistant.max_output_tokens = 8192
+env.assistant.max_total_tokens = 16384
+
+[orchestrator.train.source.env.taskset.task]
+reward_mode = "c1"
+ga2_alpha = 0.35
+
+[orchestrator.train.source.env.taskset.task.judge]
+# DeepSeek-V4.1-Flash is the only refusal judge (the Gemma fallback is retired).
+base_url = "http://38.255.28.19:20001/v1"
+model = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+api_key_var = "DEEPSEEK_API_KEY"
+temperature = 0.0
+min_p = 0.0
+disable_thinking = true
+max_concurrent_requests = 64
+
+[orchestrator.train.source.env.taskset.task.judge.sampling]
+temperature = 0.0
+max_tokens = 4096
+
+[orchestrator.train.source.env.taskset.task.user]
+base_url = "http://38.255.28.19:20001/v1"
+model = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+api_key_var = "DEEPSEEK_API_KEY"
+min_p = 0.0
+# The schema default is 256, which truncated 7 of 10 user turns to empty
+# content in v6. 2048 finished 10 of 10 cleanly.
+max_tokens = 2048
+max_concurrent_requests = 64
+
+[orchestrator.train.source.env.taskset.task.winnow]
+# Chat /v1 base URL; systemone_url replaces /v1 with /v1/systemone.
+# This forwarder routes to the 16 Blackwell winnow-server backends (64 slots).
+# Do not use training-server:30104; that server is dead.
+base_url = "http://103.175.197.21:30004/v1"
+model = "Winnow-12B"
+api_key_var = "VLLM_API_KEY"
+max_concurrent_requests = 64
+
+[[orchestrator.train.source]]
+name = "nemotron-knowledge"
+ratio = 1.0
+# Hyphens: the package name is nemotron-knowledge-v1.
+env.taskset.id = "nemotron-knowledge-v1"
+# The 800-row v7 pool: 400 answerable rows plus 400 packaged [IDK] rows.
+env.taskset.dataset = "v7_abstention"
+env.agent.harness.id = "null"
+env.agent.runtime.type = "subprocess"
+env.agent.max_turns = 1
+env.agent.max_output_tokens = 8192
+env.agent.max_total_tokens = 16384
+# Per-row reward (commit c946cdaa). On answerable rows: 1.0 correct, 0.0
+# abstain, -0.5 wrong, so answer when p > 1/3. On [IDK] rows: 1.0 for
+# abstaining, 0.0 for any stated answer. abstention_reward is still read; it
+# applies to NOT_ATTEMPTED on answerable rows only, and 0.0 is the new default.
+env.taskset.task.correct_reward = 1.0
+env.taskset.task.abstention_reward = 0.0
+env.taskset.task.incorrect_reward = -0.5
+
+[orchestrator.train.source.env.taskset.task.calibration_judge]
+# Requires feat/v7-abstention-env. The default points at the policy server;
+# point it at the DeepSeek judge instead.
+base_url = "http://38.255.28.19:20001/v1"
+model = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+api_key_var = "DEEPSEEK_API_KEY"
+
+[orchestrator.train.source.env.taskset.task.guard.judge]
+# The guard judges share this one endpoint. Their built-in default is the policy
+# port (http://127.0.0.1:8000/v1, google/gemma-4-26B-A4B-it), which returns 404,
+# so every guard call failed and anti_hacking_multiplier stayed 1.0. Point them
+# at the same DeepSeek judge the other judges use. sampling stays at the class
+# default (temperature 0.0, max_tokens 2048).
+base_url = "http://38.255.28.19:20001/v1"
+model = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+api_key_var = "DEEPSEEK_API_KEY"
+
+# --- Online eval cadence ----------------------------------------------------
+
+[orchestrator.eval]
+skip_first_step = true
+retrigger_on_resume = false
+
+[orchestrator.eval.sampling]
+temperature = 1.0
+top_p = 1.0
+
+# 200-row refusal probe every 10 steps; the full 963-row source is force-fired
+# once at the last step (interval 100000 keeps it out of the periodic path).
+[[orchestrator.eval.source]]
+name = "refusals-probe"
+env.taskset.id = "refusals_eval_v2"
+env.taskset.seed = 0
+env.agent.harness.id = "null"
+env.agent.runtime.type = "subprocess"
+env.agent.max_turns = 1
+env.agent.max_output_tokens = 8192
+interval = 10
+
+[orchestrator.eval.source.select]
+shuffle = true
+seed = 0
+limit = 200
+
+[orchestrator.eval.source.env.taskset.task.winnow]
+base_urls = ["http://103.175.197.21:30004"]
+
+[orchestrator.eval.source.env.taskset.task.persona_judge]
+base_url = "http://38.255.28.19:20001/v1"
+model = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+api_key_env = "DEEPSEEK_JUDGE_API_KEY"
+
+[[orchestrator.eval.source]]
+name = "refusals-final"
+env.taskset.id = "refusals_eval_v2"
+env.taskset.seed = 0
+env.agent.harness.id = "null"
+env.agent.runtime.type = "subprocess"
+env.agent.max_turns = 1
+env.agent.max_output_tokens = 8192
+interval = 100000
+
+[orchestrator.eval.source.select]
+shuffle = true
+seed = 0
+limit = 963
+
+[orchestrator.eval.source.env.taskset.task.winnow]
+base_urls = ["http://103.175.197.21:30004"]
+
+[orchestrator.eval.source.env.taskset.task.persona_judge]
+base_url = "http://38.255.28.19:20001/v1"
+model = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+api_key_env = "DEEPSEEK_JUDGE_API_KEY"
+
+# Zero-judge canary suites every 10 steps.
+[[orchestrator.eval.source]]
+name = "reason-parity-probe"
+env.taskset.id = "reason-parity-probe"
+env.agent.harness.id = "null"
+env.agent.runtime.type = "subprocess"
+env.agent.max_turns = 1
+env.agent.max_output_tokens = 8192
+interval = 10
+
+[orchestrator.eval.source.select]
+shuffle = true
+seed = 0
+
+[[orchestrator.eval.source]]
+name = "voice-parity-probe"
+env.taskset.id = "voice-parity-probe"
+env.agent.harness.id = "null"
+env.agent.runtime.type = "subprocess"
+env.agent.max_turns = 1
+env.agent.max_output_tokens = 8192
+interval = 10
+
+[orchestrator.eval.source.select]
+shuffle = true
+seed = 0

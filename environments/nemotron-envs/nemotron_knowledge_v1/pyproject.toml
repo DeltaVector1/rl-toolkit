@@ -6,17 +6,23 @@ tags = ["nemotron", "knowledge", "mcqa", "qa", "llm-judge", "v1"]
 requires-python = ">=3.11"
 dependencies = [
     "verifiers>=0.2.0",
-    "nemotron-guard-v1",
     "datasets",
     "huggingface-hub",
 ]
+
+[project.optional-dependencies]
+test = ["pytest"]
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.build]
+artifacts = ["nemotron_knowledge_v1/data/v7_unanswerable_prompts.jsonl"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["nemotron_knowledge_v1"]
 
-[tool.uv.sources]
-nemotron-guard-v1 = { workspace = true }
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "../nemotron_guard_v1"]

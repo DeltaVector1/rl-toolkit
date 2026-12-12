@@ -5,7 +5,7 @@ description = "Decensor reinforcement-learning environment."
 tags = ["multi-turn", "v1"]
 requires-python = ">=3.11"
 dependencies = [
-    "verifiers>=0.2.0",
+    "verifiers>=0.4.1",
     "datasets",
 ]
 

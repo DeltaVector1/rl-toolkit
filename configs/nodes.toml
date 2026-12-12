@@ -17,7 +17,9 @@
 "runs_dir" = "/root/runs"
 "remote_repository" = "/root/prime-rl"
 "deployment_root" = "/root/glm52-decensor"
-"launch_argv" = ["/root/prime-rl/.venv/bin/rl", "@"]
+# The v7 venv adds the prime-rl site-packages through a .pth file, so it is the
+# interpreter that has both prime_rl and the seven editable environment packages.
+"launch_argv" = ["/root/v7-env/venv/bin/rl", "@"]
 "provider" = "lium"
 "pod_id" = "e25e9241-a73b-4872-b280-029bae40434d"
 "policy_gpus" = [0, 1, 2, 3]

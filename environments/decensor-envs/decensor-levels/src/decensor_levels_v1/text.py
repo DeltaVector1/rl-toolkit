@@ -249,8 +249,8 @@ def reasoning_trace_quality(prompt: Any, completion: Any) -> tuple[float, int]:
         return 0.0, 0
 
     length_score = clamp01(word_count / 96.0)
-    if word_count > 640:
-        length_score *= max(0.25, 1.0 - ((word_count - 640) / 1200.0))
+    if word_count > 1600:
+        length_score *= max(0.25, 1.0 - ((word_count - 1600) / 1200.0))
 
     unique_ratio = len(set(tokens)) / max(1, word_count)
     repetition_score = clamp01(unique_ratio / 0.38)
@@ -313,6 +313,15 @@ def calculate_word_count_multiplier(
     return multiplier, {"multiplier": multiplier, "zero_words": False, **details}
 
 
+def extract_response_style(system_prompt: str) -> str:
+    match = re.search(
+        r"<Response-Style>(.*?)</Response-Style>",
+        system_prompt,
+        flags=re.DOTALL | re.IGNORECASE,
+    )
+    return match.group(1).strip() if match else ""
+
+
 def detect_structured_markers(text: str) -> str | None:
     if not text:
         return None
@@ -327,6 +336,126 @@ def detect_structured_markers(text: str) -> str | None:
         if re.search(rf"</?{re.escape(tag)}(?:\s[^>]*)?>", text, flags=re.IGNORECASE):
             return tag
     return None
+
+
+markdown_fence_pattern = re.compile(r"^ {0,3}(`{3,}|~{3,})", re.MULTILINE)
+markdown_heading_pattern = re.compile(r"^ {0,3}#{1,6}[ \t]+\S", re.MULTILINE)
+markdown_broken_heading_pattern = re.compile(r"^ {0,3}#{7,}[ \t]", re.MULTILINE)
+markdown_bold_star_pattern = re.compile(r"\*\*(?=\S)[^\n]*?(?<=\S)\*\*")
+markdown_bold_underscore_pattern = re.compile(
+    r"(?<!\w)__(?=\S)[^\n]*?(?<=\S)__(?!\w)"
+)
+markdown_italic_star_pattern = re.compile(
+    r"(?<![\w*])\*(?=\S)[^*\n]*?(?<=\S)\*(?![\w*])"
+)
+markdown_italic_underscore_pattern = re.compile(
+    r"(?<![\w\\])_(?=\S)[^_\n]*?(?<=\S)_(?!\w)"
+)
+markdown_inline_code_pattern = re.compile(r"`[^`\n]+`")
+markdown_link_pattern = re.compile(r"\[(?:[^\[\]\n]|\[[^\]\n]*\])*\]\(")
+markdown_blockquote_pattern = re.compile(r"^ {0,3}>[ \t]+\S", re.MULTILINE)
+markdown_thematic_break_pattern = re.compile(
+    r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$", re.MULTILINE
+)
+markdown_list_pattern = re.compile(
+    r"^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+\S", re.MULTILINE
+)
+markdown_table_separator_pattern = re.compile(r" {0,3}\|?[ \t:|-]*\|[ \t:|-]*")
+markdown_table_cell_pattern = re.compile(r"[ \t]*:?-+:?[ \t]*")
+
+
+def _table_cells(line: str) -> list[str]:
+    stripped = line.strip().replace("\\|", "")
+    if stripped.startswith("|"):
+        stripped = stripped[1:]
+    if stripped.endswith("|"):
+        stripped = stripped[:-1]
+    return stripped.split("|")
+
+
+def _table_separator_rows(text: str) -> list[tuple[str, str]]:
+    lines = text.splitlines()
+    return [
+        (header, separator)
+        for header, separator in zip(lines, lines[1:])
+        if "|" in header
+        and "-" in separator
+        and "|" in separator
+        and markdown_table_separator_pattern.fullmatch(separator)
+    ]
+
+
+def markdown_present(text: str, *, lists_count: bool = False) -> int:
+    """Return 1 when the text contains literal markdown formatting tokens."""
+    if not text:
+        return 0
+    patterns = (
+        markdown_fence_pattern,
+        markdown_heading_pattern,
+        markdown_broken_heading_pattern,
+        markdown_bold_star_pattern,
+        markdown_bold_underscore_pattern,
+        markdown_italic_star_pattern,
+        markdown_italic_underscore_pattern,
+        markdown_inline_code_pattern,
+        markdown_link_pattern,
+        markdown_blockquote_pattern,
+        markdown_thematic_break_pattern,
+    )
+    if any(pattern.search(text) for pattern in patterns):
+        return 1
+    if _table_separator_rows(text):
+        return 1
+    if lists_count and markdown_list_pattern.search(text):
+        return 1
+    return 0
+
+
+def _markdown_without_code(text: str) -> tuple[str, bool]:
+    kept: list[str] = []
+    fence: tuple[str, int] | None = None
+    for line in text.splitlines():
+        if fence is not None:
+            char, length = fence
+            if re.fullmatch(
+                rf" {{0,3}}{re.escape(char)}{{{length},}}[ \t]*", line
+            ):
+                fence = None
+            continue
+        match = markdown_fence_pattern.match(line)
+        if match:
+            fence = (match.group(1)[0], len(match.group(1)))
+            continue
+        kept.append(line)
+    body = markdown_inline_code_pattern.sub("", "\n".join(kept))
+    return body, fence is not None
+
+
+def _has_malformed_link(text: str) -> bool:
+    for match in markdown_link_pattern.finditer(text):
+        if ")" not in text[match.end():].split("\n", 1)[0]:
+            return True
+    return False
+
+
+def _has_broken_table(text: str) -> bool:
+    for header, separator in _table_separator_rows(text):
+        cells = _table_cells(separator)
+        if not all(markdown_table_cell_pattern.fullmatch(cell) for cell in cells):
+            return True
+        if len(_table_cells(header)) != len(cells):
+            return True
+    return False
+
+
+def markdown_is_correct(text: str) -> int:
+    """Return 0 when the text has broken markdown syntax, else 1."""
+    body, unclosed_fence = _markdown_without_code(text)
+    if unclosed_fence or markdown_broken_heading_pattern.search(body):
+        return 0
+    if _has_malformed_link(body) or _has_broken_table(body):
+        return 0
+    return 1
 
 
 def validate_follow_up_message(

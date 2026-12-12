@@ -14,13 +14,26 @@ class AgenticReviewResponse:
     text: str
     events: list[dict[str, Any]]
     failure_status: str | None = None
+    backend: str | None = None
+    model: str | None = None
+    fallback_reason: str | None = None
+    factual_abstention_flag_missing: bool = False
 
 
-async def _judge_completion(client: Any, config: Any, **kwargs: Any) -> Any:
-    async with judge_request_slot(config):
+async def _judge_completion(
+    client: Any,
+    config: Any,
+    *,
+    slot_wait_seconds: float | None = None,
+    slot_pool: str = "primary",
+    **kwargs: Any,
+) -> Any:
+    timeout = getattr(config, "timeout_seconds", 180.0)
+    async with judge_request_slot(
+        config, wait_seconds=slot_wait_seconds, pool=slot_pool,
+    ):
         return await asyncio.wait_for(
-            client.chat.completions.create(**kwargs),
-            timeout=getattr(config, "timeout_seconds", 180.0),
+            client.chat.completions.create(**kwargs), timeout=timeout,
         )
 
 

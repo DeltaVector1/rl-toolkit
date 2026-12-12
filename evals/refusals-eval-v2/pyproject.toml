@@ -1,0 +1,20 @@
+[project]
+name = "refusals-eval-v2"
+version = "0.1.0"
+description = "Single-turn refusal quality eval scored by the Winnow yes/no server and a DeepSeek persona judge."
+requires-python = ">=3.11"
+dependencies = [
+    "httpx",
+    "pyyaml",
+    "verifiers>=0.4.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build]
+artifacts = ["src/refusals_eval_v2/data/**"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/refusals_eval_v2"]

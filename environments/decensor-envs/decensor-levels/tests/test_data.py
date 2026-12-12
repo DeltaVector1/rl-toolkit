@@ -76,7 +76,7 @@ def test_real_pool_rows_and_task_loading(monkeypatch):
         style_probability=0.5, markdown_probability=0.5,
         enable_length_prompts=True, reasoning_output_prompt="Show reasoning.",
         task=taskset.DecensorTaskConfig(
-            judge=taskset.DecensorJudgeConfig(model="configured-judge", max_concurrent_requests=3),
+            judge=taskset.DecensorRefusalJudgeConfig(model="configured-judge", max_concurrent_requests=3),
             winnow=taskset.DecensorJudgeConfig(model="configured-winnow", max_concurrent_requests=3),
             user=taskset.DecensorUserConfig(model="configured-user", max_concurrent_requests=3),
             enable_word_count=False,

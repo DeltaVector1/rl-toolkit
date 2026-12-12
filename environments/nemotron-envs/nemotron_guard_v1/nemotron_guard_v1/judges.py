@@ -94,7 +94,7 @@ class GuardJudgeConfig(vf.JudgeConfig):
     model: str = "google/gemma-4-26B-A4B-it"
     base_url: str = "http://127.0.0.1:8000/v1"
     api_key_var: str = "VLLM_API_KEY"
-    sampling: vf.JudgeSamplingConfig = vf.JudgeSamplingConfig(temperature=0.0, max_tokens=2048)
+    sampling: vf.SamplingConfig = vf.SamplingConfig(temperature=0.0, max_tokens=2048)
     timeout_seconds: float = 120.0
     """Wall clock per judge call. Without it the OpenAI SDK default (600s x 3 attempts)
     outlives the rollout timeout, so a slow judge takes the whole rollout down with it."""
