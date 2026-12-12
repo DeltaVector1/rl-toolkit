@@ -668,7 +668,7 @@ test = [
 requires-dist = [
     { name = "datasets" },
     { name = "pytest", marker = "extra == 'test'" },
-    { name = "verifiers", specifier = ">=0.2.0" },
+    { name = "verifiers", specifier = ">=0.4.1" },
 ]
 provides-extras = ["test"]
 

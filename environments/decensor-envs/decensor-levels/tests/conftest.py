@@ -46,6 +46,15 @@ def endpoint(monkeypatch):
                 result = await result
             if isinstance(result, httpx.Response):
                 return result
+            if request.url.path.endswith("/v1/systemone"):
+                return httpx.Response(200, json={
+                    "model": body.get("model"),
+                    "answers": {
+                        name: {"type": "noul", "noul": value}
+                        for name, value in result.items()
+                    },
+                    "usage": {"input_tokens": 0, "output_tokens": 0},
+                })
             message = {"role": "assistant", "content": result} if not isinstance(result, dict) else result
             return httpx.Response(200, json={
                 "id": "local", "object": "chat.completion", "created": 0,
@@ -68,7 +77,11 @@ def endpoint(monkeypatch):
             finally:
                 await value.close()
 
+        def systemone_client(config):
+            return httpx.AsyncClient(transport=httpx.MockTransport(handle))
+
         monkeypatch.setattr(judges, "build_async_openai", client)
+        monkeypatch.setattr(judges, "_systemone_client", systemone_client)
         monkeypatch.setattr(user, "_shared_openai", shared)
         return requests
 
@@ -90,9 +103,17 @@ def no_retry_delay(monkeypatch):
 def trace_factory():
     def make(messages, state=None):
         metrics = {}
-        return SimpleNamespace(
+        trace = SimpleNamespace(
             branches=[SimpleNamespace(messages=[SimpleNamespace(**message) for message in messages])],
             state=state or DecensorState(), info={}, is_truncated=False,
+            dropped=None, metrics=metrics,
             record_metrics=metrics.update, record_metric=lambda key, value: metrics.update({key: value}),
         )
+
+        def drop(reason):
+            if trace.dropped is None:
+                trace.dropped = reason
+
+        trace.drop = drop
+        return trace
     return make

@@ -1,0 +1,26 @@
+[project]
+name = "abstention-env-v2"
+version = "0.1.0"
+description = "Four-way abstention taskset: answerable, unanswerable, underspecified, tool-required."
+tags = ["abstention", "calibration", "llm-judge", "tool-use", "v2"]
+requires-python = ">=3.11"
+dependencies = [
+    "verifiers>=0.4.2.dev127,<0.5",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build]
+artifacts = ["abstention_env_v2/data/*.jsonl"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["abstention_env_v2"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

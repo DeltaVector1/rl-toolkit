@@ -34,10 +34,13 @@ _judge_capacity_owner_suffix = ".lock"
 _judge_capacity_state_lock = threading.RLock()
 _judge_slot_descriptors_lock = threading.RLock()
 _judge_slot_descriptors: set[int] = set()
-_judge_capacity_owner_descriptor: int | None = None
-_judge_capacity_owner_path: Path | None = None
+_judge_capacity_owners: dict[Path, int] = {}
+_judge_capacity_owner_values: dict[Path, int] = {}
 _judge_capacity_owner_pid: int | None = None
-_judge_capacity_owner_value: int | None = None
+
+
+class JudgeQueueFull(RuntimeError):
+    """The shared judge slot pool stayed full for the configured wait."""
 
 
 def safe_service_error(error: object) -> str:
@@ -61,7 +64,7 @@ def _judge_capacity(config: Any | None) -> int:
 
 
 def _try_acquire_slot(path: Path) -> int | None:
-    _judge_slot_directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with _judge_slot_descriptors_lock:
         descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
         try:
@@ -74,17 +77,13 @@ def _try_acquire_slot(path: Path) -> int | None:
 
 
 def _close_inherited_capacity_owner() -> None:
-    global _judge_capacity_owner_descriptor
-    global _judge_capacity_owner_path
     global _judge_capacity_owner_pid
-    global _judge_capacity_owner_value
 
-    if _judge_capacity_owner_descriptor is not None:
-        os.close(_judge_capacity_owner_descriptor)
-    _judge_capacity_owner_descriptor = None
-    _judge_capacity_owner_path = None
+    for descriptor in _judge_capacity_owners.values():
+        os.close(descriptor)
+    _judge_capacity_owners.clear()
+    _judge_capacity_owner_values.clear()
     _judge_capacity_owner_pid = None
-    _judge_capacity_owner_value = None
 
 
 def _prepare_judge_fork() -> None:
@@ -119,8 +118,12 @@ os.register_at_fork(
 )
 
 
-def _capacity_owner_path() -> Path:
-    return _judge_slot_directory / (
+def _slot_pool_directory(pool: str) -> Path:
+    return _judge_slot_directory if pool == "primary" else _judge_slot_directory / pool
+
+
+def _capacity_owner_path(pool_directory: Path) -> Path:
+    return pool_directory / (
         f"{_judge_capacity_owner_prefix}{os.getpid()}"
         f"{_judge_capacity_owner_suffix}"
     )
@@ -151,7 +154,7 @@ def _active_capacity_owners(
 ) -> tuple[set[int], bool]:
     capacities: set[int] = set()
     unknown_capacity = False
-    for path in _judge_slot_directory.glob(
+    for path in owner_path.parent.glob(
         f"{_judge_capacity_owner_prefix}*{_judge_capacity_owner_suffix}"
     ):
         if path == owner_path:
@@ -167,37 +170,32 @@ def _active_capacity_owners(
     return capacities, unknown_capacity
 
 
-def _active_judge_slots() -> bool:
-    for path in _judge_slot_directory.glob("slot-*.lock"):
+def _active_judge_slots(pool_directory: Path) -> bool:
+    for path in pool_directory.glob("slot-*.lock"):
         active, _ = _locked_capacity_owner(path)
         if active:
             return True
     return False
 
 
-def _ensure_judge_capacity(capacity: int) -> None:
-    global _judge_capacity_owner_descriptor
-    global _judge_capacity_owner_path
+def _ensure_judge_capacity(capacity: int, pool: str = "primary") -> None:
     global _judge_capacity_owner_pid
-    global _judge_capacity_owner_value
 
-    _judge_slot_directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    owner_path = _capacity_owner_path()
+    pool_directory = _slot_pool_directory(pool)
+    pool_directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    owner_path = _capacity_owner_path(pool_directory)
     with _judge_capacity_state_lock:
-        if (
-            _judge_capacity_owner_pid != os.getpid()
-            or _judge_capacity_owner_path != owner_path
-        ):
+        if _judge_capacity_owner_pid != os.getpid():
             _close_inherited_capacity_owner()
-        if _judge_capacity_owner_value is not None:
-            if _judge_capacity_owner_value != capacity:
+        if owner_path in _judge_capacity_owners:
+            if _judge_capacity_owner_values[owner_path] != capacity:
                 raise RuntimeError(
                     "judge request capacity differs from the shared worker capacity"
                 )
             return
 
-        lock_path = _judge_slot_directory / _judge_capacity_lock_file
-        capacity_path = _judge_slot_directory / _judge_capacity_file
+        lock_path = pool_directory / _judge_capacity_lock_file
+        capacity_path = pool_directory / _judge_capacity_file
         descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
         owner_descriptor: int | None = None
         try:
@@ -211,7 +209,7 @@ def _ensure_judge_capacity(capacity: int) -> None:
                 try:
                     configured_capacity = int(configured)
                 except ValueError:
-                    if unknown_capacity or _active_judge_slots():
+                    if unknown_capacity or _active_judge_slots(pool_directory):
                         raise RuntimeError(
                             "judge request capacity metadata is invalid"
                         )
@@ -226,7 +224,7 @@ def _ensure_judge_capacity(capacity: int) -> None:
                 raise RuntimeError(
                     "judge request capacity differs from the shared worker capacity"
                 )
-            if not active_capacities and _active_judge_slots():
+            if not active_capacities and _active_judge_slots(pool_directory):
                 if configured_capacity is None:
                     raise RuntimeError(
                         "active judge requests have unknown worker capacity"
@@ -244,10 +242,9 @@ def _ensure_judge_capacity(capacity: int) -> None:
             os.ftruncate(owner_descriptor, 0)
             os.write(owner_descriptor, f"{capacity}\n".encode())
             capacity_path.write_text(f"{capacity}\n")
-            _judge_capacity_owner_descriptor = owner_descriptor
-            _judge_capacity_owner_path = owner_path
+            _judge_capacity_owners[owner_path] = owner_descriptor
+            _judge_capacity_owner_values[owner_path] = capacity
             _judge_capacity_owner_pid = os.getpid()
-            _judge_capacity_owner_value = capacity
             owner_descriptor = None
         finally:
             if owner_descriptor is not None:
@@ -256,14 +253,20 @@ def _ensure_judge_capacity(capacity: int) -> None:
             os.close(descriptor)
 
 
-async def _acquire_judge_slot(capacity: int) -> int:
-    _ensure_judge_capacity(capacity)
-    paths = [_judge_slot_directory / f"slot-{slot}.lock" for slot in range(capacity)]
+async def _acquire_judge_slot(
+    capacity: int, wait_seconds: float | None = None, pool: str = "primary",
+) -> int | None:
+    _ensure_judge_capacity(capacity, pool)
+    pool_directory = _slot_pool_directory(pool)
+    paths = [pool_directory / f"slot-{slot}.lock" for slot in range(capacity)]
+    deadline = None if wait_seconds is None else time.monotonic() + wait_seconds
     while True:
         for path in paths:
             descriptor = _try_acquire_slot(path)
             if descriptor is not None:
                 return descriptor
+        if deadline is not None and time.monotonic() >= deadline:
+            return None
         await asyncio.sleep(0.01)
 
 
@@ -282,12 +285,28 @@ def _release_judge_slot(descriptor: int) -> None:
 
 
 @asynccontextmanager
-async def judge_request_slot(config: Any | None):
-    descriptor = await _acquire_judge_slot(_judge_capacity(config))
+async def judge_request_slot(
+    config: Any | None, wait_seconds: float | None = None, pool: str = "primary",
+):
+    descriptor = await _acquire_judge_slot(
+        _judge_capacity(config), wait_seconds, pool,
+    )
+    if descriptor is None:
+        raise JudgeQueueFull("judge slot pool stayed full")
     try:
         yield
     finally:
         _release_judge_slot(descriptor)
+
+
+def _judge_failure_metadata(source: Any) -> dict[str, Any]:
+    """Copy the attempted judge backend fields from an error or attempt record."""
+    values = source if isinstance(source, dict) else vars(source)
+    return {
+        key: values[key]
+        for key in ("judge_backend", "judge_model", "judge_fallback_reason")
+        if values.get(key) is not None
+    }
 
 
 def judge_failure_summary(name: str, outcome: EvaluationResult) -> dict[str, Any]:
@@ -341,44 +360,16 @@ def judge_failure_summary(name: str, outcome: EvaluationResult) -> dict[str, Any
         attempt = record.get("attempt")
         if isinstance(attempt, bool) or not isinstance(attempt, int):
             attempt = None
-        summaries.append(
-            {
-                "attempt": attempt,
-                "status": status,
-                "failure_types": failure_types,
-                "error": error_message,
-                "elapsed_seconds": elapsed_seconds,
-            }
-        )
+        summary = {
+            "attempt": attempt,
+            "status": status,
+            "failure_types": failure_types,
+            "error": error_message,
+            "elapsed_seconds": elapsed_seconds,
+        }
+        summary.update(_judge_failure_metadata(record))
+        summaries.append(summary)
     return {"name": name, "attempts": summaries}
-
-
-def format_judge_failure_summary(summaries: list[dict[str, Any]]) -> str:
-    review_messages: list[str] = []
-    for summary in summaries:
-        name = summary.get("name", "unknown_review")
-        attempt_messages: list[str] = []
-        for attempt in summary.get("attempts", []):
-            attempt_number = attempt.get("attempt")
-            attempt_label = (
-                str(attempt_number) if attempt_number is not None else "unknown"
-            )
-            failure_types = ",".join(attempt.get("failure_types", ["unknown"]))
-            elapsed_seconds = attempt.get("elapsed_seconds")
-            elapsed_label = (
-                f"{float(elapsed_seconds):.1f}s"
-                if isinstance(elapsed_seconds, (int, float))
-                and not isinstance(elapsed_seconds, bool)
-                else "unknown duration"
-            )
-            attempt_messages.append(
-                f"attempt {attempt_label}: {failure_types} ({elapsed_label})"
-                + (f" — {attempt['error']}" if attempt.get("error") else "")
-            )
-        review_messages.append(
-            f"{name}: " + ("; ".join(attempt_messages) or "no attempt record")
-        )
-    return "; ".join(review_messages) or "no failure details"
 
 
 async def request_judge_score(
@@ -405,6 +396,7 @@ async def request_judge_score(
                             "error_type": type(error).__name__,
                             "error": safe_service_error(error),
                             "elapsed_seconds": time.monotonic() - attempt_started_at,
+                            **_judge_failure_metadata(error),
                         }
                     )
                     if attempt_number < attempt_count:
@@ -428,12 +420,30 @@ async def request_judge_score(
                 events = getattr(response, "events", None)
                 if events is not None:
                     attempt_record["events"] = events
+                for key, attribute in (
+                    ("judge_backend", "backend"),
+                    ("judge_model", "model"),
+                    ("judge_fallback_reason", "fallback_reason"),
+                ):
+                    value = getattr(response, attribute, None)
+                    if value is not None:
+                        attempt_record[key] = value
                 attempts.append(attempt_record)
                 if response.parsed is not None:
                     return EvaluationResult(
                         status="scored",
                         score=response.parsed,
-                        details={"attempts": attempts},
+                        details={
+                            "attempts": attempts,
+                            "judge_backend": getattr(response, "backend", None),
+                            "judge_model": getattr(response, "model", None),
+                            "judge_fallback_reason": getattr(
+                                response, "fallback_reason", None
+                            ),
+                            "factual_abstention_flag_missing": getattr(
+                                response, "factual_abstention_flag_missing", False
+                            ),
+                        },
                     )
                 if attempt_number < attempt_count:
                     await asyncio.sleep(0.5 * attempt_number)
@@ -452,4 +462,7 @@ async def request_judge_score(
         if attempts and attempts[-1].get("status") == "invalid_judge_response"
         else "unscored_service_failure"
     )
-    return EvaluationResult(status=status, details={"attempts": attempts})
+    details: dict[str, Any] = {"attempts": attempts}
+    if attempts:
+        details.update(_judge_failure_metadata(attempts[-1]))
+    return EvaluationResult(status=status, details=details)

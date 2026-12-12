@@ -1,0 +1,18 @@
+[project]
+name = "parity-probe"
+version = "0.1.0"
+description = "Deterministic ReasonParity and VoiceParity canary tasksets with zero judge calls."
+requires-python = ">=3.11"
+dependencies = [
+    "verifiers>=0.4.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/parity_probe", "src/reason_parity_probe", "src/voice_parity_probe"]
+
+[tool.hatch.build]
+artifacts = ["src/parity_probe/data/**"]
