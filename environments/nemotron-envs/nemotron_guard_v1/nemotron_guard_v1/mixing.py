@@ -15,6 +15,7 @@ same blend — the orchestrator draws from the pool uniformly.
 from __future__ import annotations
 
 import random
+import zlib
 from typing import Iterable, TypeVar
 
 from pydantic import BaseModel, Field, model_validator
@@ -87,7 +88,7 @@ def apply_mix(
         if rows and mix.get(name, SubtaskMix()).enabled
     }
     for name, rows in kept.items():
-        random.Random(seed + hash(name) % 10_000).shuffle(rows)
+        random.Random(seed + zlib.crc32(name.encode()) % 10_000).shuffle(rows)
 
     weighted = {name: m.weight for name in kept if (m := mix.get(name)) and m.weight is not None}
     pool: list[T] = []
