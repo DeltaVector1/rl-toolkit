@@ -34,3 +34,6 @@ __pycache__/
 # Preserve the main branch local build and editor ignores.
 *.pyo
 .DS_Store
+
+# Agent rules live in ~/agent-wiki/rules/projects/glm52-decensor/AGENTS.md; this path is a symlink to it.
+AGENTS.md
